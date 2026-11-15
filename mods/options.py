@@ -25,9 +25,28 @@ class BlendingMode:
     average = Mode('Average', 2, 'Mode: Average')
     curve = Mode('Curve', 3, 'Mode: Curve Tangent')
     default = Mode('Default', 4, 'Mode: Default')
-    
+    ease_in_out = Mode('Ease In | Out', 5, 'Mode: Ease In | Out')
+    gap_stitcher = Mode('Gap Stitcher', 6, 'Mode: Gap Stitcher')
+    noise_wave = Mode('Noise | Wave', 7, 'Mode: Noise | Wave')
+    pull_push = Mode('Pull | Push', 8, 'Mode: Pull | Push')
+    simplify_bake = Mode('Simplify | Bake Keys', 9, 'Mode: Simplify | Bake Keys')
+    smooth_rough = Mode('Smooth | Rough', 10, 'Mode: Smooth | Rough')
+    time_offsetter = Mode('Time Offsetter', 11, 'Mode: Time Offsetter')
+    time_offsetter_stagger = Mode('Time Offsetter Stagger', 12, 'Mode: Time Offsetter Stagger')
+    scale_average = Mode('Scale From Average', 13, 'Mode: Scale From Average')
+    scale_default = Mode('Scale From Default', 14, 'Mode: Scale From Default')
+    scale_frame = Mode('Scale From Frame', 15, 'Mode: Scale From Frame (current frame)')
+    scale_neighbor_left = Mode('Scale From Neighbor Left', 16, 'Mode: Scale From Neighbor Left')
+    scale_neighbor_right = Mode('Scale From Neighbor Right', 17, 'Mode: Scale From Neighbor Right')
+
     # convenience list
-    modes = [between, towards, average, curve, default]
+    modes = [between, towards, average, curve, default,
+             ease_in_out, gap_stitcher, noise_wave, pull_push, simplify_bake, smooth_rough,
+             time_offsetter, time_offsetter_stagger,
+             scale_average, scale_default, scale_frame, scale_neighbor_left, scale_neighbor_right]
+
+    # modes which have a button on the toolbar, the rest are only available from the mode combo box
+    button_modes = [between, towards, average, curve, default]
     
     @staticmethod
     def get_mode_from_id(idx=0):

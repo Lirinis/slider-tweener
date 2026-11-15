@@ -50,6 +50,24 @@ explore each type. See the description of each mode below.
 |  <img src="icons/curve.svg" width="20" height="20">  | Curve   | Interpolates along the curve formed by the two adjacent keys' tangents. |
 | <img src="icons/default.svg" width="20" height="20"> | Default | Interpolates towards or away from the default value of each attribute.  |
 
+The following modes are only available from the mode drop-down. They work like the corresponding animBot sliders.
+
+| Icon | Mode | Description |
+|:----:|:-----|:------------|
+| <img src="icons/ease-in-out.svg" width="20" height="20"> | Ease In \| Out | Recalculates the keys in a perfect ease in (left) or ease out (right) between the adjacent keys, ignoring the current values. |
+| <img src="icons/gap-stitcher.svg" width="20" height="20"> | Gap Stitcher | Smooths the biggest jump (the gap) into an ease in ease out transition, while maintaining the animation details. |
+| <img src="icons/noise-wave.svg" width="20" height="20"> | Noise \| Wave | Adds random noise (left) or an alternating wave (right) based on the value range of the keys. |
+| <img src="icons/pull-push.svg" width="20" height="20"> | Pull \| Push | Pulls keys towards (left) or pushes them away (right) from the straight line between the adjacent keys. |
+| <img src="icons/simplify-bake.svg" width="20" height="20"> | Simplify \| Bake Keys | Removes the keys that change the curve shape the least (left) or bakes keys in between (right). Requires at least two keys. |
+| <img src="icons/smooth-rough.svg" width="20" height="20"> | Smooth \| Rough | Smooths (left) or roughens (right) keys based on their neighbour keys. |
+| <img src="icons/time-offsetter.svg" width="20" height="20"> | Time Offsetter | Offsets the timing without moving the keys. The full slider equals 10 frames. |
+| <img src="icons/time-offsetter-stagger.svg" width="20" height="20"> | Time Offsetter Stagger | Like Time Offsetter, but spreads the offset over the objects in order of selection. |
+| <img src="icons/scale-average.svg" width="20" height="20"> | Scale From Average | Scales keys around the middle of their value range. |
+| <img src="icons/scale-default.svg" width="20" height="20"> | Scale From Default | Scales keys around the default value of each attribute. |
+| <img src="icons/scale-frame.svg" width="20" height="20"> | Scale From Frame | Scales keys around the value at the current frame. |
+| <img src="icons/scale-neighbor-left.svg" width="20" height="20"> | Scale From Neighbor Left | Scales keys around the value of the adjacent key on the left. |
+| <img src="icons/scale-neighbor-right.svg" width="20" height="20"> | Scale From Neighbor Right | Scales keys around the value of the adjacent key on the right. |
+
 ### Additional Buttons
 
 |                           Icon                            | Name               | Description                                                                                                                                                                                   |

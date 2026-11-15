@@ -1,9 +1,11 @@
 """
 tween module - the methods that does the actual work
 """
+import math
 import sys
 
 import maya.api.OpenMaya as om
+import maya.api.OpenMayaAnim as oma
 import maya.cmds as cmds
 
 if sys.version_info >= (3, 0):
@@ -14,6 +16,13 @@ else:
     import utils as utils
     import animdata as animdata
     import options as options
+
+
+# intervals in frames used when baking keys, the slider value t picks the closest to 1/t
+BAKE_STEPS = [1, 2, 3, 4, 5, 10, 20, 50, 100]
+
+# gap stitcher only treats the biggest jump as a gap, if every other jump is at most this fraction of it
+GAP_THRESHOLD = 0.8
 
 
 def maya_useNewAPI():
@@ -39,6 +48,34 @@ def interpolate(blend, mode):
     
     elif mode == options.BlendingMode.default:
         interpolate_default(blend)
+
+    elif mode == options.BlendingMode.ease_in_out:
+        interpolate_ease_in_out(blend)
+
+    elif mode == options.BlendingMode.gap_stitcher:
+        interpolate_gap_stitcher(blend)
+
+    elif mode == options.BlendingMode.noise_wave:
+        interpolate_noise_wave(blend)
+
+    elif mode == options.BlendingMode.pull_push:
+        interpolate_pull_push(blend)
+
+    elif mode == options.BlendingMode.simplify_bake:
+        interpolate_simplify_bake(blend)
+
+    elif mode == options.BlendingMode.smooth_rough:
+        interpolate_smooth_rough(blend)
+
+    elif mode in [options.BlendingMode.time_offsetter, options.BlendingMode.time_offsetter_stagger]:
+        interpolate_time_offsetter(blend)
+
+    elif mode in [options.BlendingMode.scale_average,
+                  options.BlendingMode.scale_default,
+                  options.BlendingMode.scale_frame,
+                  options.BlendingMode.scale_neighbor_left,
+                  options.BlendingMode.scale_neighbor_right]:
+        interpolate_scale(blend, mode)
 
 
 def interpolate_between(t):
@@ -149,6 +186,354 @@ def interpolate_default(t):
                 t, key_group.value[i])
             curve_fn.setValue(key_group.key_index[i], new_value,
                               change=animdata.anim_cache)
+
+
+def interpolate_ease_in_out(t):
+    """
+    Recalculate keys in a perfect ease in (negative) or ease out (positive) between the neighbouring keys.
+    The current key values are ignored.
+    """
+
+    if t == 0:
+        return restore_values()
+
+    exponent = 1.0 + 9.0 * abs(t)
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        for i in range(len(key_group.key_index)):
+            duration = key_group.next_time[i] - key_group.prev_time[i]
+            u = (key_group.time[i] - key_group.prev_time[i]) / duration if duration else 0.0
+
+            if t < 0:
+                fraction = pow(u, exponent)
+            else:
+                fraction = 1.0 - pow(1.0 - u, exponent)
+
+            new_value = lerp_between(key_group.prev_value[i], key_group.next_value[i], fraction)
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_gap_stitcher(t):
+    """
+    Smooth the biggest jump (the gap) between the neighbouring keys, while maintaining the animation details.
+    The gap is removed and spread out over the whole section using an ease in ease out curve.
+    """
+
+    amount = abs(t)
+    exponent = 1.0 + 2.0 * amount
+
+    def ease(u):
+        if u < 0.5:
+            return pow(2.0, exponent - 1.0) * pow(u, exponent)
+        return 1.0 - pow(2.0, exponent - 1.0) * pow(1.0 - u, exponent)
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        for group in get_groups(key_group):
+            # the gap can only be stitched when there is something to stitch in between the neighbours
+            if len(group) < 2:
+                continue
+
+            first = group[0]
+            prev_value = key_group.prev_value[first]
+            prev_time = key_group.prev_time[first]
+            next_value = key_group.next_value[first]
+            next_time = key_group.next_time[first]
+
+            values = [prev_value] + [key_group.value[i] for i in group] + [next_value]
+            times = [prev_time] + [key_group.time[i] for i in group] + [next_time]
+
+            change = next_value - prev_value
+            duration = next_time - prev_time
+            if change == 0 or duration == 0:
+                for i in group:
+                    curve_fn.setValue(key_group.key_index[i], key_group.value[i], change=animdata.anim_cache)
+                continue
+
+            deltas = [values[j + 1] - values[j] for j in range(len(values) - 1)]
+            gap_index = max(range(len(deltas)), key=lambda j: abs(deltas[j]))
+
+            # it is only a gap if the jump clearly stands out from the other jumps
+            second_biggest = max([abs(d) for j, d in enumerate(deltas) if j != gap_index])
+            if second_biggest > abs(deltas[gap_index]) * GAP_THRESHOLD + 1e-9:
+                for i in group:
+                    curve_fn.setValue(key_group.key_index[i], key_group.value[i], change=animdata.anim_cache)
+                continue
+
+            gap = math.copysign(abs(deltas[gap_index]), change) * amount
+
+            new_value = prev_value
+            for j, i in enumerate(group):
+                u0 = (times[j] - prev_time) / duration
+                u1 = (times[j + 1] - prev_time) / duration
+                new_value += deltas[j] + gap * (ease(u1) - ease(u0))
+                if j == gap_index:
+                    new_value -= gap
+
+                curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_noise_wave(t):
+    """
+    Create noise (negative) or a wave (positive) out of the keys. The amplitude is based on the value range of the
+    keys, or the neighbouring keys if only a single key is affected.
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        count = len(key_group.key_index)
+        if count == 0:
+            continue
+
+        if count > 1:
+            amplitude = max(key_group.value) - min(key_group.value)
+        else:
+            neighbourhood = [key_group.prev_value[0], key_group.value[0], key_group.next_value[0]]
+            amplitude = 2.0 * (max(neighbourhood) - min(neighbourhood))
+
+        for i in range(count):
+            if t < 0:
+                offset = key_group.noise[i] * amplitude * -t
+            else:
+                direction = -1.0 if i % 2 == 0 else 1.0
+                offset = direction * amplitude * t
+
+            curve_fn.setValue(key_group.key_index[i], key_group.value[i] + offset, change=animdata.anim_cache)
+
+
+def interpolate_pull_push(t):
+    """
+    Pull keys towards (negative) or push them away (positive) from the straight line between the neighbouring keys.
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        for i in range(len(key_group.key_index)):
+            line_value = utils.lerp_time(key_group.prev_value[i], key_group.prev_time[i],
+                                         key_group.next_value[i], key_group.next_time[i],
+                                         key_group.time[i])
+            new_value = lerp_pivot(line_value, key_group.value[i], t)
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_smooth_rough(t):
+    """
+    Smooth (negative) or roughen (positive) the keys based on their immediate neighbour keys.
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        for i in range(len(key_group.key_index)):
+            before_value, before_time, after_value, after_time = key_group.neighbors[i]
+            line_value = utils.lerp_time(before_value, before_time, after_value, after_time, key_group.time[i])
+            smooth_value = (key_group.value[i] + line_value) * 0.5
+
+            new_value = lerp_pivot(smooth_value, key_group.value[i], t)
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_time_offsetter(t):
+    """
+    Offset the timing of the animation without moving the keys. The full slider range (-1 to 1) equals 10 frames.
+    With stagger the offset is spread over the objects in order of selection.
+    """
+
+    step = animdata.TIME_OFFSET_STEP
+    offset_range = animdata.TIME_OFFSET_RANGE
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        samples = key_group.curve_data.get('time_samples')
+        if not samples:
+            continue
+
+        offset = t * 10.0 * key_group.curve_data.get('stagger', 1.0)
+
+        # samples start at (time - offset range), we need the original value at (time - offset)
+        position = utils.clamp((offset_range - offset) / step, 0.0, len(samples[0]) - 1.0)
+        index = min(int(math.floor(position)), len(samples[0]) - 2)
+        fraction = position - index
+
+        for i in range(len(key_group.key_index)):
+            new_value = lerp_between(samples[i][index], samples[i][index + 1], fraction)
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_scale(t, mode):
+    """
+    Scale keys up (positive) or down (negative) based on a pivot value: the middle of the keys value range, the
+    attribute default value, the curve value at the current frame or the left or right neighbour key.
+    """
+
+    factor = 1.0 + 2.0 * t
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        count = len(key_group.key_index)
+        if count == 0:
+            continue
+
+        for i in range(count):
+            if mode == options.BlendingMode.scale_average:
+                if count > 1:
+                    pivot = (max(key_group.value) + min(key_group.value)) * 0.5
+                else:
+                    pivot = (key_group.prev_value[i] + key_group.next_value[i]) * 0.5
+            elif mode == options.BlendingMode.scale_default:
+                pivot = key_group.default_value
+            elif mode == options.BlendingMode.scale_frame:
+                pivot = key_group.curve_data.get('frame_value')
+            elif mode == options.BlendingMode.scale_neighbor_left:
+                pivot = key_group.prev_value[i]
+            else:
+                pivot = key_group.next_value[i]
+
+            if pivot is None:
+                continue
+
+            new_value = pivot + (key_group.value[i] - pivot) * factor
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_simplify_bake(t):
+    """
+    Simplify (negative) removes the keys that change the curve shape the least, while bake (positive) adds keys
+    between the existing keys. The first and last key of every range are always kept.
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        for key_range in key_group.curve_data.get('ranges', []):
+            interior = key_range['interior']
+            target_present = set(range(len(interior)))
+            target_baked = {}
+
+            if t < 0 and interior:
+                count = max(1, int(math.floor(-t * (len(interior) + 1) / 2.0)))
+                target_present -= set(key_range['removal_order'][:count])
+            elif t > 0:
+                target_baked = get_bake_keys(key_range, t)
+
+            # remove keys which should no longer be on the curve
+            for time in key_range['baked'] - set(target_baked):
+                remove_key(curve_fn, time)
+
+            for i in key_range['present'] - target_present:
+                remove_key(curve_fn, interior[i]['time'])
+
+            # restore original keys and add baked keys
+            for i in target_present - key_range['present']:
+                restore_key(curve_fn, interior[i])
+
+            for time in set(target_baked) - key_range['baked']:
+                tangent_type = target_baked[time]
+                curve_fn.addKey(om.MTime(time, om.MTime.uiUnit()), key_range['bake_values'][time],
+                                tangent_type, tangent_type, change=animdata.anim_cache)
+
+            key_range['present'] = target_present
+            key_range['baked'] = set(target_baked)
+
+
+def get_bake_keys(key_range, t):
+    """
+    Get the times and tangent types of the keys to bake. Keys are placed at the bake interval closest to 1/t frames,
+    counting backwards from the end of each segment between original keys. With overshoot (t > 1) keys are baked on
+    half frames.
+
+    :return: Dictionary with time as key and tangent type as value
+    :rtype: dict
+    """
+
+    if t > 1:
+        step = 0.5
+    else:
+        # snap to the closest common bake interval
+        step = float(min(BAKE_STEPS, key=lambda s: abs(s - 1.0 / t)))
+
+    segment_ends = [start for start, _ in key_range['segment_starts'][1:]] + [key_range['end']]
+
+    bake_keys = {}
+    for (start, tangent_type), end in zip(key_range['segment_starts'], segment_ends):
+        if tangent_type == oma.MFnAnimCurve.kTangentFixed:
+            tangent_type = oma.MFnAnimCurve.kTangentAuto
+
+        time = end - step
+        while time > start + 1e-4:
+            if time in key_range['bake_values']:
+                bake_keys[time] = tangent_type
+            time -= step
+
+    return bake_keys
+
+
+def remove_key(curve_fn, time):
+    """
+    Remove the key at the given time (in ui units), if it exists.
+    """
+
+    index = curve_fn.find(om.MTime(time, om.MTime.uiUnit()))
+    if index is not None:
+        curve_fn.remove(index, change=animdata.anim_cache)
+
+
+def restore_key(curve_fn, key):
+    """
+    Add an original key back to the curve including its tangents.
+
+    :param key: Dictionary with the key data stored by animdata.add_simplify_bake_range
+    """
+
+    index = curve_fn.addKey(om.MTime(key['time'], om.MTime.uiUnit()), key['value'],
+                            key['in_type'], key['out_type'], change=animdata.anim_cache)
+
+    fixed = oma.MFnAnimCurve.kTangentFixed
+    if fixed not in (key['in_type'], key['out_type']):
+        return
+
+    # unlock, otherwise setting one tangent also changes the other
+    curve_fn.setTangentsLocked(index, False, change=animdata.anim_cache)
+
+    if key['in_type'] == fixed:
+        curve_fn.setTangent(index, key['in_tangent'][0], key['in_tangent'][1], True, change=animdata.anim_cache)
+
+    if key['out_type'] == fixed:
+        curve_fn.setTangent(index, key['out_tangent'][0], key['out_tangent'][1], False, change=animdata.anim_cache)
+
+    curve_fn.setTangentsLocked(index, key['tangents_locked'], change=animdata.anim_cache)
+
+
+def get_groups(key_group):
+    """
+    Get the key group indices split into groups of consecutive keys.
+
+    :return: List of lists with indices into the key group lists
+    :rtype: list of list of int
+    """
+
+    groups = {}
+    for i, group_id in enumerate(key_group.group_id):
+        groups.setdefault(group_id, []).append(i)
+
+    return [groups[group_id] for group_id in sorted(groups)]
+
+
+def restore_values():
+    """
+    Set all keys back to their original values.
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        for i in range(len(key_group.key_index)):
+            curve_fn.setValue(key_group.key_index[i], key_group.value[i], change=animdata.anim_cache)
+
+
+def lerp_pivot(pivot, value, t):
+    """
+    Move value towards the pivot (negative) or push it away from the pivot (positive).
+    At -1 the value equals the pivot, at 1 the distance to the pivot is tripled.
+
+    :param float pivot: value to move towards or away from
+    :param float value: current value
+    :param float t: fraction value in range [-1;1] (unclamped)
+    :return: new value
+    :rtype: float
+    """
+
+    factor = 1.0 + t if t < 0 else 1.0 + 2.0 * t
+    return pivot + (value - pivot) * factor
 
 
 def lerp_between(a, b, t):

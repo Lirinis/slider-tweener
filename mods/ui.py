@@ -44,6 +44,19 @@ MODE_ICONS = {
     options.BlendingMode.average.idx: 'icons/average.svg',
     options.BlendingMode.curve.idx: 'icons/curve.svg',
     options.BlendingMode.default.idx: 'icons/default.svg',
+    options.BlendingMode.ease_in_out.idx: 'icons/ease-in-out.svg',
+    options.BlendingMode.gap_stitcher.idx: 'icons/gap-stitcher.svg',
+    options.BlendingMode.noise_wave.idx: 'icons/noise-wave.svg',
+    options.BlendingMode.pull_push.idx: 'icons/pull-push.svg',
+    options.BlendingMode.simplify_bake.idx: 'icons/simplify-bake.svg',
+    options.BlendingMode.smooth_rough.idx: 'icons/smooth-rough.svg',
+    options.BlendingMode.time_offsetter.idx: 'icons/time-offsetter.svg',
+    options.BlendingMode.time_offsetter_stagger.idx: 'icons/time-offsetter-stagger.svg',
+    options.BlendingMode.scale_average.idx: 'icons/scale-average.svg',
+    options.BlendingMode.scale_default.idx: 'icons/scale-default.svg',
+    options.BlendingMode.scale_frame.idx: 'icons/scale-frame.svg',
+    options.BlendingMode.scale_neighbor_left.idx: 'icons/scale-neighbor-left.svg',
+    options.BlendingMode.scale_neighbor_right.idx: 'icons/scale-neighbor-right.svg',
 }
 
 
@@ -68,8 +81,12 @@ def show(restore=False):
 
 
 def close():
+    global tweener_window
+
     if cmds.workspaceControl('tweenerUIWindowWorkspaceControl', exists=True):
         cmds.deleteUI('tweenerUIWindowWorkspaceControl')
+
+    tweener_window = None  # the widget is deleted together with the workspace control
 
 
 def add_shelf_button(path=None):
@@ -420,7 +437,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.tick_draw_special_action.triggered.connect(self.popup_tick_draw_special_clicked)
 
         self.load_preferences()
-        self.set_mode_button()
+        self.set_mode(self.interpolation_mode)
         self.update_slider_range()
         self.update_preset_buttons()
 
@@ -443,8 +460,6 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         slider_value = self.slider.value() / 100.0
 
         blend = slider_value / 100.0
-
-        self.interpolation_mode = self.mode_button_group.checkedButton().mode()
 
         # only update when maya is idle to prevent multiple calls without seeing the result
         self.idle_callback = om.MEventMessage.addEventCallback('idle', self.slider_changed)
@@ -504,7 +519,6 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
     def fraction_clicked(self, button):
         value = button.value
 
-        self.interpolation_mode = self.mode_button_group.checkedButton().mode()
         cmds.undoInfo(openChunk=True, chunkName="tweener")
         try:
             cmds.tweener(t=value, newCache=True, type=self.interpolation_mode.idx)
@@ -513,17 +527,12 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             cmds.undoInfo(closeChunk=True)
 
     def load_preferences(self):
-        # set which mode button is checked
+        # interpolation mode, the mode button and combo box are updated by set_mode() after loading preferences
         try:
-            button = self.mode_button_group.button(
-                options.load_interpolation_mode().idx)
-            if button is not None:
-                button.setChecked(True)
+            self.interpolation_mode = options.load_interpolation_mode()
         except Exception as e:
             sys.stdout.write('# %s\n' % e)
-            for b in self.mode_button_group.buttons():
-                b.setChecked(True)
-                break
+            self.interpolation_mode = options.BlendingMode.between
 
         # overshoot button checked state
         try:
@@ -557,11 +566,34 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             sys.stdout.write('# %s\n' % e)
 
     def set_mode_button(self):
-        options.save_interpolation_mode(int(self.mode_button_group.checkedId()))
-        self.interpolation_mode = self.mode_button_group.checkedButton().mode()
+        button = self.mode_button_group.checkedButton()
+        if button is not None:
+            self.set_mode(button.mode())
+
+    def set_mode(self, mode):
+        """
+        Sets the interpolation mode, saves it and updates mode buttons, combo box, slider and preset buttons
+        """
+        options.save_interpolation_mode(mode.idx)
+        self.interpolation_mode = mode
+        self.sync_mode_buttons()
         self.sync_mode_combo()
         self.update_slider_range()
         self.update_preset_buttons()
+
+    def sync_mode_buttons(self):
+        """
+        Checks the mode button matching the current mode, or unchecks all if the mode has no button
+        """
+        button = self.mode_button_group.button(self.interpolation_mode.idx)
+        if button is not None:
+            button.setChecked(True)
+        else:
+            # an exclusive group always keeps one button checked, so disable it while unchecking
+            self.mode_button_group.setExclusive(False)
+            for b in self.mode_button_group.buttons():
+                b.setChecked(False)
+            self.mode_button_group.setExclusive(True)
 
     def sync_mode_combo(self):
         """
@@ -578,10 +610,9 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         if mode_idx is None:
             return
 
-        button = self.mode_button_group.button(int(mode_idx))
-        if button is not None and not button.isChecked():
-            button.setChecked(True)  # setChecked does not emit clicked, so update the mode manually
-            self.set_mode_button()
+        mode = options.BlendingMode.get_mode_from_id(int(mode_idx))
+        if mode is not self.interpolation_mode:
+            self.set_mode(mode)
 
     def overshoot_button_clicked(self):
         # save setting
@@ -626,10 +657,8 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             self.preset_6_btn.set_value(0.7500)
             self.preset_7_btn.set_value(0.8750)
             self.preset_8_btn.set_value(1.0000)
-        elif not overshoot and self.interpolation_mode in [options.BlendingMode.towards,
-                                                           options.BlendingMode.average,
-                                                           options.BlendingMode.curve,
-                                                           options.BlendingMode.default]:
+        elif not overshoot:
+            # all other modes use the range [-1;1]
             self.preset_0_btn.set_value(-1.0000)
             self.preset_1_btn.set_value(-0.6667)
             self.preset_2_btn.set_value(-0.5000)
@@ -651,10 +680,8 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             self.preset_6_btn.set_value(1.0000)
             self.preset_7_btn.set_value(1.2500)
             self.preset_8_btn.set_value(1.5000)
-        elif overshoot and self.interpolation_mode in [options.BlendingMode.towards,
-                                                       options.BlendingMode.average,
-                                                       options.BlendingMode.curve,
-                                                       options.BlendingMode.default]:
+        elif overshoot:
+            # all other modes use the range [-2;2]
             self.preset_0_btn.set_value(-2.0000)
             self.preset_1_btn.set_value(-1.5000)
             self.preset_2_btn.set_value(-1.0000)

@@ -234,6 +234,35 @@ def get_selected_anim_curves():
     return curve_dict.values()
 
 
+def get_anim_curve_target_node_name(anim_curve):
+    """
+    Get the name of the node driven by an animation curve, following animation layer blend nodes.
+
+    :param anim_curve: Animation curve node
+    :type anim_curve: maya.api.OpenMaya.MFnDependencyNode
+    :return: Absolute name of the driven node or None if it could not be found
+    :rtype: str or None
+    """
+
+    plug = anim_curve.findPlug('output', True)
+
+    for _ in range(32):  # safety limit for deep animation layer stacks
+        destinations = plug.connectedTo(False, True)
+        if not destinations:
+            return None
+
+        node = destinations[0].node()
+        if node.apiType() not in animlayers.BLEND_NODE_TYPES:
+            return om.MFnDependencyNode(node).absoluteName()
+
+        try:
+            plug = om.MFnDependencyNode(node).findPlug('output', True)
+        except RuntimeError:
+            return None
+
+    return None
+
+
 def get_attribute_default_value(plug):
     """ Get the default value for the given plug
     
@@ -450,6 +479,19 @@ def get_curve_tangents_bezier_points(curve_fn, start_index, end_index):
     p3 = Point(p4.x - p3[0] / 3.0, p4.y - p3[1] / 3.0)
     
     return p1, p2, p3, p4
+
+
+def lerp_time(value_a, time_a, value_b, time_b, time):
+    """
+    Linear interpolate between two keys based on time.
+
+    :return: Value at time on the straight line between key a and key b
+    :rtype: float
+    """
+    if time_b == time_a:
+        return value_a
+
+    return value_a + (value_b - value_a) * (time - time_a) / (time_b - time_a)
 
 
 def clamp(value, min_value, max_value):
