@@ -20,8 +20,8 @@ class BlendingMode:
             self.idx = idx
             self.tooltip = tooltip
     
-    between = Mode('Between', 0, 'Mode: Between')
-    towards = Mode('Towards', 1, 'Mode: Towards')
+    between = Mode('Tweener', 0, 'Mode: Tweener')
+    towards = Mode('Blend to Neighbors', 1, 'Mode: Blend to Neighbors')
     average = Mode('Average', 2, 'Mode: Average')
     curve = Mode('Curve', 3, 'Mode: Curve Tangent')
     default = Mode('Default', 4, 'Mode: Default')
