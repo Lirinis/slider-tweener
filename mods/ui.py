@@ -37,6 +37,15 @@ else:
 
 tweener_window = None
 
+# icon for each blending mode, keyed by BlendingMode.Mode.idx
+MODE_ICONS = {
+    options.BlendingMode.between.idx: 'icons/between.svg',
+    options.BlendingMode.towards.idx: 'icons/towards.svg',
+    options.BlendingMode.average.idx: 'icons/average.svg',
+    options.BlendingMode.curve.idx: 'icons/curve.svg',
+    options.BlendingMode.default.idx: 'icons/default.svg',
+}
+
 
 def maya_useNewAPI():
     pass
@@ -235,6 +244,30 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         misc_button_layout.addWidget(self.tick_draw_normal_btn)
         misc_button_layout.addSpacerItem(QSpacerItem(8, 1, QSizePolicy.Minimum, QSizePolicy.Minimum))
         misc_button_layout.addWidget(self.live_preview_btn)
+
+        # mode combo box (icon + name for every blending mode, synced with the mode buttons)
+        mode_combo_layout = QHBoxLayout()
+        mode_combo_layout.setContentsMargins(0, 0, 0, 0)
+        mode_combo_layout.setSpacing(apply_dpi_scaling(4))
+
+        mode_combo_label = QLabel('Mode:')
+
+        self.mode_combo = QComboBox()
+        self.mode_combo.setFixedHeight(apply_dpi_scaling(22))
+        self.mode_combo.setIconSize(QSize(apply_dpi_scaling(18), apply_dpi_scaling(18)))
+        self.mode_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        for mode in options.BlendingMode.modes:
+            icon_path = g.plugin_path + '/' + MODE_ICONS[mode.idx]
+            self.mode_combo.addItem(QIcon(icon_path), mode.name, mode.idx)
+            self.mode_combo.setItemData(self.mode_combo.count() - 1, mode.tooltip, Qt.ToolTipRole)
+
+        self.mode_combo.setToolTip('Blending mode')
+        self.mode_combo.currentIndexChanged.connect(self.mode_combo_changed)
+
+        mode_combo_layout.addWidget(mode_combo_label)
+        mode_combo_layout.addWidget(self.mode_combo)
+        main_layout.addLayout(mode_combo_layout)
 
         # fraction buttons
         self.preset_widget = QWidget(main_widget)
@@ -526,8 +559,29 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
     def set_mode_button(self):
         options.save_interpolation_mode(int(self.mode_button_group.checkedId()))
         self.interpolation_mode = self.mode_button_group.checkedButton().mode()
+        self.sync_mode_combo()
         self.update_slider_range()
         self.update_preset_buttons()
+
+    def sync_mode_combo(self):
+        """
+        Selects the combo box item matching the current mode without re-triggering mode_combo_changed
+        """
+        combo_index = self.mode_combo.findData(self.interpolation_mode.idx)
+        if combo_index != -1 and combo_index != self.mode_combo.currentIndex():
+            self.mode_combo.blockSignals(True)
+            self.mode_combo.setCurrentIndex(combo_index)
+            self.mode_combo.blockSignals(False)
+
+    def mode_combo_changed(self, combo_index):
+        mode_idx = self.mode_combo.itemData(combo_index)
+        if mode_idx is None:
+            return
+
+        button = self.mode_button_group.button(int(mode_idx))
+        if button is not None and not button.isChecked():
+            button.setChecked(True)  # setChecked does not emit clicked, so update the mode manually
+            self.set_mode_button()
 
     def overshoot_button_clicked(self):
         # save setting
