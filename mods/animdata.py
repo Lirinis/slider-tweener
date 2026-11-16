@@ -19,6 +19,13 @@ else:
 
 anim_cache = None
 curve_key_values = {}
+world_space_objects = []
+
+# values of the animation curves before the last undoable change, captured by capture_undo_values()
+undo_values = {}
+
+# the number of undo steps to search for the last change of the animation curves
+UNDO_SEARCH_STEPS = 30
 
 KeyGroup = namedtuple('KeyGroup', 'key_index value prev_value next_value default_value tangent_points has_two_segments '
                                   'time prev_time next_time neighbors group_id group_pos noise curve_data')
@@ -38,22 +45,23 @@ def prepare(mode):
     """
     global anim_cache
     global curve_key_values
-    
-    # get curves
-    if utils.is_graph_editor_or_dope_sheet():
-        curves = utils.get_selected_anim_curves()
-        plugs = None
-    else:
-        nodes = utils.get_selected_objects()
-        curves, plugs = utils.get_anim_curves_from_objects(nodes)
-    
+    global world_space_objects
+
+    curve_key_values = {}
+    world_space_objects = []
+
+    if mode in options.BlendingMode.world_space_modes:
+        prepare_world_space(mode)
+        return
+
+    curves, plugs = get_curves()
+
     # get prev and next values, so we can use them to blend while dragging slider
     is_default = mode in [options.BlendingMode.default, options.BlendingMode.scale_default]
     is_curve_tangent = bool(mode == options.BlendingMode.curve)
     is_time_offset = mode in [options.BlendingMode.time_offsetter, options.BlendingMode.time_offsetter_stagger]
     is_simplify_bake = bool(mode == options.BlendingMode.simplify_bake)
 
-    curve_key_values = {}
     time_range = utils.get_time_slider_range()
     unit = om.MTime.uiUnit()
     mtime_range = (om.MTime(time_range[0], unit), om.MTime(time_range[1], unit))
@@ -202,6 +210,192 @@ def prepare(mode):
                 add_time_offset_samples(curve_fn, key_group)
 
             curve_key_values[curve_fn] = key_group
+
+    for curve_fn, key_group in curve_key_values.items():
+        add_blend_targets(curve_fn, key_group, mode)
+
+
+def get_curves():
+    """
+    Get the animation curves to work on: the selected curves in the Graph Editor or Dope Sheet, otherwise the curves
+    of the selected objects.
+
+    :return: Tuple of curves and plugs, plugs is None when curves are selected directly
+    :rtype: (list of maya.api.OpenMaya.MFnDependencyNode, list of maya.api.OpenMaya.MPlug or None)
+    """
+    if utils.is_graph_editor_or_dope_sheet():
+        return utils.get_selected_anim_curves(), None
+
+    nodes = utils.get_selected_objects()
+    return utils.get_anim_curves_from_objects(nodes)
+
+
+def add_blend_targets(curve_fn, key_group, mode):
+    """
+    Stores the values the keys are blended to by the blend to frame, infinity, buffer and undo modes.
+    """
+    unit = om.MTime.uiUnit()
+
+    if mode == options.BlendingMode.blend_to_frame:
+        frame_a, frame_b = options.load_blend_frames()
+        key_group.curve_data['frame_values'] = (curve_fn.evaluate(om.MTime(frame_a, unit)),
+                                                curve_fn.evaluate(om.MTime(frame_b, unit)))
+
+    elif mode == options.BlendingMode.blend_to_infinity:
+        lines = []
+        for i in range(len(key_group.key_index)):
+            prev_index = curve_fn.find(om.MTime(key_group.prev_time[i], unit))
+            next_index = curve_fn.find(om.MTime(key_group.next_time[i], unit))
+            lines.append(get_infinity_lines(curve_fn, prev_index, next_index))
+        key_group.curve_data['infinity'] = lines
+
+    elif mode == options.BlendingMode.blend_to_buffer:
+        key_group.curve_data['target_values'] = get_buffer_values(curve_fn, key_group.time)
+
+    elif mode == options.BlendingMode.blend_to_undo:
+        values = undo_values.get(curve_fn.absoluteName())
+        if values:
+            key_group.curve_data['target_values'] = [values.get(round(time, 4)) for time in key_group.time]
+
+
+def get_infinity_key(curve_fn, pre):
+    """
+    Get the time of the key just before the first key (pre) or just after the last key, as seen through the curve
+    infinity. With cycles it is the opposite end of the curve, otherwise the neighbouring key.
+
+    :param curve_fn: MFnAnimCurve
+    :param pre: True for the pre infinity, False for the post infinity
+    :return: Time in ui units or None if the curve has less than two keys
+    :rtype: float or None
+    """
+    count = curve_fn.numKeys
+    if count < 2:
+        return None
+
+    unit = om.MTime.uiUnit()
+    first_gap = curve_fn.input(1).asUnits(unit) - curve_fn.input(0).asUnits(unit)
+    last_gap = curve_fn.input(count - 1).asUnits(unit) - curve_fn.input(count - 2).asUnits(unit)
+    cycles = [oma.MFnAnimCurve.kCycle, oma.MFnAnimCurve.kCycleRelative]
+
+    if pre:
+        gap = last_gap if curve_fn.preInfinityType in cycles else first_gap
+        return curve_fn.input(0).asUnits(unit) - gap
+
+    gap = first_gap if curve_fn.postInfinityType in cycles else last_gap
+    return curve_fn.input(count - 1).asUnits(unit) + gap
+
+
+def get_infinity_lines(curve_fn, prev_index, next_index):
+    """
+    Get the lines continuing the animation from the previous and next key, used by blend to infinity.
+    The left line goes through the previous key with the slope coming into it, the right line goes through the next
+    key with the slope leaving it. At the ends of the curve the slope is taken through the curve infinity.
+
+    :return: (prev time, prev value, prev slope, next time, next value, next slope)
+    :rtype: tuple of float
+    """
+    unit = om.MTime.uiUnit()
+
+    def key(index):
+        return curve_fn.input(index).asUnits(unit), curve_fn.value(index)
+
+    def infinity_key(pre):
+        time = get_infinity_key(curve_fn, pre)
+        if time is None:
+            return None
+        return time, curve_fn.evaluate(om.MTime(time, unit))
+
+    def slope(a, b):
+        if a is None or b is None or a[0] == b[0]:
+            return 0.0
+        return (b[1] - a[1]) / (b[0] - a[0])
+
+    prev_key = key(prev_index)
+    next_key = key(next_index)
+    before = key(prev_index - 1) if prev_index > 0 else infinity_key(True)
+    after = key(next_index + 1) if next_index < curve_fn.numKeys - 1 else infinity_key(False)
+
+    return prev_key + (slope(before, prev_key),) + next_key + (slope(next_key, after),)
+
+
+def get_buffer_values(curve_fn, times):
+    """
+    Get the values of the Graph Editor buffer curve at the given times, by temporarily swapping the buffer curve.
+
+    :return: List of values or None if the curve has no buffer curve
+    :rtype: list of float or None
+    """
+    name = curve_fn.absoluteName()
+    if not cmds.bufferCurve(name, query=True, exists=True):
+        return None
+
+    unit = om.MTime.uiUnit()
+    undo_state = cmds.undoInfo(query=True, stateWithoutFlush=True)
+    cmds.undoInfo(stateWithoutFlush=False)  # swapping back and forth should not end up in the undo queue
+    try:
+        cmds.bufferCurve(name, swap=True)
+        try:
+            values = [curve_fn.evaluate(om.MTime(time, unit)) for time in times]
+        finally:
+            cmds.bufferCurve(name, swap=True)
+    finally:
+        cmds.undoInfo(stateWithoutFlush=undo_state)
+
+    return values
+
+
+def capture_undo_values():
+    """
+    Captures the values of the animation curves before their last change, by stepping back in the undo queue until
+    the curves change and then redoing everything again. Must be called outside of the tweener command.
+    """
+    global undo_values
+    undo_values = {}
+
+    unit = om.MTime.uiUnit()
+    current_time = cmds.currentTime(query=True)
+    curves, _ = get_curves()
+
+    # times of the keys and the current frame for each curve, looked up by name as undo can recreate nodes
+    times = {}
+    for curve_node in curves:
+        curve_fn = oma.MFnAnimCurve(curve_node.object())
+        key_times = [curve_fn.input(i).asUnits(unit) for i in range(curve_fn.numKeys)]
+        times[curve_fn.absoluteName()] = key_times + [current_time]
+
+    def snapshot():
+        values = {}
+        for name, curve_times in times.items():
+            if not cmds.objExists(name):
+                continue
+            sl = om.MSelectionList()
+            sl.add(name)
+            curve_fn = oma.MFnAnimCurve(sl.getDependNode(0))
+            values[name] = [curve_fn.evaluate(om.MTime(time, unit)) for time in curve_times]
+        return values
+
+    current = snapshot()
+    previous = None
+    steps = 0
+
+    try:
+        while steps < UNDO_SEARCH_STEPS and not cmds.undoInfo(query=True, undoQueueEmpty=True):
+            cmds.undo()
+            steps += 1
+            values = snapshot()
+            if values != current:
+                previous = values
+                break
+    finally:
+        for _ in range(steps):
+            cmds.redo()
+
+    if snapshot() != current:
+        cmds.warning('Tweener: the animation could not be fully restored after looking up the last undo step.')
+
+    if previous:
+        for name, values in previous.items():
+            undo_values[name] = dict((round(time, 4), value) for time, value in zip(times[name], values))
 
 
 def add_to_key_group(curve_fn, index, prev_index, next_index, key_group, group_id=0):
@@ -357,5 +551,266 @@ def add_tangent_points_to_key_group(key_group, curve_fn, prev_index, next_index,
         key_group.has_two_segments.append(True)
         bezier_set = (utils.get_curve_tangents_bezier_points(curve_fn, prev_index, index),
                       utils.get_curve_tangents_bezier_points(curve_fn, index, next_index))
-    
+
     key_group.tangent_points.append(bezier_set)
+
+
+# channels set by the world space modes, scale is left untouched
+WORLD_SPACE_ATTRIBUTES = ['translateX', 'translateY', 'translateZ', 'rotateX', 'rotateY', 'rotateZ']
+
+
+def get_world_space_nodes():
+    """
+    Get the transforms to work on in world space: the nodes driven by the curves selected in the Graph Editor or
+    Dope Sheet, otherwise the selected objects.
+
+    :return: List of dag paths
+    :rtype: list of maya.api.OpenMaya.MDagPath
+    """
+    objects = []
+    if utils.is_graph_editor_or_dope_sheet():
+        for curve_node in utils.get_selected_anim_curves():
+            node = utils.get_anim_curve_target_node(curve_node)
+            if node is not None and node.hasFn(om.MFn.kTransform):
+                objects.append(node)
+    else:
+        for node in utils.get_selected_objects():
+            if node.object().hasFn(om.MFn.kTransform):
+                objects.append(node.object())
+
+    dag_paths = []
+    names = set()
+    for node in objects:
+        dag_path = om.MDagPath.getAPathTo(node)
+        if dag_path.fullPathName() not in names:
+            names.add(dag_path.fullPathName())
+            dag_paths.append(dag_path)
+
+    return dag_paths
+
+
+def prepare_world_space(mode):
+    """
+    Prepares the world space transforms of the selected objects, at the frames to change and at the frames to blend to.
+    Keys are added on the translate and rotate curves where missing, so the world space pose can be set.
+    """
+    unit = om.MTime.uiUnit()
+    time_range = utils.get_time_slider_range()
+    current_time = cmds.currentTime(query=True)
+    graph_editor = utils.is_graph_editor_or_dope_sheet()
+    frame_a, frame_b = options.load_blend_frames()
+
+    for dag_path in get_world_space_nodes():
+        name = dag_path.fullPathName()
+        curves, plugs = utils.get_anim_curves_from_objects([om.MFnDependencyNode(dag_path.node())])
+
+        curve_fns = {}
+        for curve_node, plug in zip(curves, plugs):
+            attr = plug.partialName(useLongNames=True)
+            if attr in WORLD_SPACE_ATTRIBUTES:
+                curve_fns[attr] = oma.MFnAnimCurve(curve_node.object())
+
+        if not curve_fns:
+            continue
+
+        key_times = sorted(set(round(curve_fn.input(i).asUnits(unit), 4)
+                               for curve_fn in curve_fns.values() for i in range(curve_fn.numKeys)))
+
+        # frames to change
+        if graph_editor:
+            times = set()
+            for curve_fn in curve_fns.values():
+                selected = cmds.keyframe(curve_fn.absoluteName(), query=True, selected=True, timeChange=True)
+                times.update(round(time, 4) for time in selected or [])
+        elif time_range[0] - time_range[1] != 0:
+            times = set(time for time in key_times if time_range[0] <= time <= time_range[1])
+        else:
+            times = {round(current_time, 4)}
+
+        if not times:
+            continue
+
+        frames = get_world_space_frames(mode, name, sorted(times), key_times, curve_fns, frame_a, frame_b)
+
+        # make sure every translate and rotate curve has a key on the frames to change
+        for frame in frames:
+            mtime = om.MTime(frame['time'], unit)
+            for curve_fn in curve_fns.values():
+                if curve_fn.find(mtime) is None:
+                    curve_fn.addKey(mtime, curve_fn.evaluate(mtime), change=anim_cache)
+
+        joint_orient = om.MMatrix()
+        if dag_path.node().hasFn(om.MFn.kJoint):
+            joint_orient = om.MEulerRotation([to_radians(v) for v in cmds.getAttr(name + '.jointOrient')[0]]).asMatrix()
+
+        rotate_axis = om.MEulerRotation([to_radians(v) for v in cmds.getAttr(name + '.rotateAxis')[0]]).asMatrix()
+
+        world_space_objects.append({'name': name,
+                                    'curves': curve_fns,
+                                    'rotate_order': cmds.getAttr(name + '.rotateOrder'),
+                                    'rotate_axis': rotate_axis,
+                                    'joint_orient': joint_orient,
+                                    'transformation': om.MFnTransform(dag_path).transformation(),
+                                    'frames': frames})
+
+
+def get_world_space_frames(mode, name, times, key_times, curve_fns, frame_a, frame_b):
+    """
+    Get the current world matrix and the world matrices to blend to (neg for the left side of the slider and pos for
+    the right side) for each frame to change.
+
+    :param name: Full path name of the object
+    :param times: Sorted list of frames to change
+    :param key_times: Sorted list of all key times of the object
+    :param curve_fns: Dictionary of the translate and rotate curves
+    :rtype: list of dict
+    """
+    rotate_order = cmds.getAttr(name + '.rotateOrder')
+
+    # the keys seen through the curve infinity are used as neighbours beyond the first and last key, any of the
+    # translate and rotate curves will do to look up the infinity
+    infinity_curve = curve_fns[sorted(curve_fns)[0]]
+    all_keys = (get_virtual_key_times(infinity_curve, key_times, True) + key_times +
+                get_virtual_key_times(infinity_curve, key_times, False))
+
+    def world_matrix(time):
+        return om.MMatrix(cmds.getAttr(name + '.worldMatrix', time=time))
+
+    def key_before(time):
+        before = [key for key in all_keys if key < time - 1e-4]
+        return before[-1] if before else time
+
+    def key_after(time):
+        after = [key for key in all_keys if key > time + 1e-4]
+        return after[0] if after else time
+
+    def extrapolate(time, key, other_key):
+        # continue the motion between the key and the other key as a screw motion through the key
+        if other_key == key:
+            return world_matrix(key)
+        motion = world_matrix(other_key) * world_matrix(key).inverse()
+        return utils.rigid_transform_power(motion, (time - key) / (other_key - key)) * world_matrix(key)
+
+    frames = []
+    for group in get_time_groups(times, key_times):
+        prev_time = key_before(group[0])
+        next_time = key_after(group[-1])
+
+        for time in group:
+            frame = {'time': time,
+                     'current': world_matrix(time),
+                     'parent_inverse': om.MMatrix(cmds.getAttr(name + '.parentInverseMatrix', time=time)),
+                     'euler': om.MEulerRotation([to_radians(cmds.getAttr(name + '.' + attr, time=time))
+                                                 for attr in ('rotateX', 'rotateY', 'rotateZ')], rotate_order)}
+
+            if mode in [options.BlendingMode.tweener_world_space, options.BlendingMode.towards_world_space]:
+                frame['neg'] = world_matrix(prev_time)
+                frame['pos'] = world_matrix(next_time)
+            elif mode == options.BlendingMode.blend_to_frame_world_space:
+                frame['neg'] = world_matrix(frame_a)
+                frame['pos'] = world_matrix(frame_b)
+            elif mode == options.BlendingMode.blend_to_infinity_world_space:
+                frame['neg'] = extrapolate(time, next_time, key_after(next_time))
+                frame['pos'] = extrapolate(time, prev_time, key_before(prev_time))
+
+            frames.append(frame)
+
+    return frames
+
+
+def get_virtual_key_times(curve_fn, key_times, pre, count=2):
+    """
+    Get the times of the keys beyond the first (pre) or last key as seen through the curve infinity, closest first.
+
+    :param curve_fn: MFnAnimCurve to take the infinity type from
+    :param key_times: Sorted list of key times
+    :param pre: True for the keys before the first key, False for the keys after the last key
+    :param count: Number of keys to return
+    :rtype: list of float
+    """
+    if len(key_times) < 2:
+        return []
+
+    first = key_times[0]
+    last = key_times[-1]
+    infinity = curve_fn.preInfinityType if pre else curve_fn.postInfinityType
+
+    if infinity in [oma.MFnAnimCurve.kCycle, oma.MFnAnimCurve.kCycleRelative]:
+        period = last - first
+        if pre:
+            times = [time - period for time in reversed(key_times[:-1])]
+        else:
+            times = [time + period for time in key_times[1:]]
+    elif infinity == oma.MFnAnimCurve.kOscillate:
+        if pre:
+            times = [2.0 * first - time for time in key_times[1:]]
+        else:
+            times = [2.0 * last - time for time in reversed(key_times[:-1])]
+    else:
+        if pre:
+            gap = key_times[1] - first
+            times = [first - gap * (i + 1) for i in range(count)]
+        else:
+            gap = last - key_times[-2]
+            times = [last + gap * (i + 1) for i in range(count)]
+
+    times = times[:count]
+    return list(reversed(times)) if pre else times
+
+
+def to_radians(value):
+    """
+    Convert an angle in the ui unit (as returned by cmds.getAttr) to radians.
+    """
+    return om.MAngle(value, om.MAngle.uiUnit()).asRadians()
+
+
+def get_time_groups(times, key_times):
+    """
+    Split times into groups of consecutive keys, two times are consecutive when no key lies in between them.
+
+    :type times: list of float
+    :type key_times: list of float
+    :rtype: list of list of float
+    """
+    groups = []
+    for time in times:
+        if groups and not [key for key in key_times if groups[-1][-1] + 1e-4 < key < time - 1e-4]:
+            groups[-1].append(time)
+        else:
+            groups.append([time])
+
+    return groups
+
+
+def world_to_local(world_object, frame, translation, rotation):
+    """
+    Convert a world space translation and rotation into the translate and rotate channel values of an object.
+
+    :param world_object: Dictionary created by prepare_world_space
+    :param frame: Dictionary with the frame data created by get_world_space_frames
+    :type translation: maya.api.OpenMaya.MVector
+    :type rotation: maya.api.OpenMaya.MQuaternion
+    :return: Translate values and rotate values (radians)
+    :rtype: (list of float, list of float)
+    """
+    world = rotation.asMatrix()
+    world.setElement(3, 0, translation.x)
+    world.setElement(3, 1, translation.y)
+    world.setElement(3, 2, translation.z)
+    local = world * frame['parent_inverse']
+
+    # local rotation = rotate axis * rotate * joint orient
+    local_rotation = om.MTransformationMatrix(local).rotation(asQuaternion=True).asMatrix()
+    rotate = world_object['rotate_axis'].inverse() * local_rotation * world_object['joint_orient'].inverse()
+    euler = om.MTransformationMatrix(rotate).rotation().reorder(world_object['rotate_order'])
+    euler.setToClosestSolution(frame['euler'])
+
+    # remove the offset caused by pivots, so the translate channels give the wanted position
+    transformation = om.MTransformationMatrix(world_object['transformation'])
+    transformation.setRotation(euler)
+    transformation.setTranslation(om.MVector(0.0, 0.0, 0.0), om.MSpace.kTransform)
+    offset = transformation.asMatrix()
+
+    translate = [local.getElement(3, i) - offset.getElement(3, i) for i in range(3)]
+    return translate, [euler.x, euler.y, euler.z]

@@ -27,10 +27,12 @@ else:
     from shiboken2 import wrapInstance
 
 if sys.version_info >= (3, 0):
+    import mods.animdata as animdata
     import mods.globals as g
     import mods.options as options
     import mods.tween as tween
 else:
+    import animdata as animdata
     import globals as g
     import options as options
     import tween as tween
@@ -57,6 +59,15 @@ MODE_ICONS = {
     options.BlendingMode.scale_frame.idx: 'icons/scale-frame.svg',
     options.BlendingMode.scale_neighbor_left.idx: 'icons/scale-neighbor-left.svg',
     options.BlendingMode.scale_neighbor_right.idx: 'icons/scale-neighbor-right.svg',
+    options.BlendingMode.tweener_world_space.idx: 'icons/tweener-world-space.svg',
+    options.BlendingMode.blend_to_buffer.idx: 'icons/blend-buffer.svg',
+    options.BlendingMode.blend_to_ease.idx: 'icons/blend-ease.svg',
+    options.BlendingMode.blend_to_frame.idx: 'icons/blend-frame.svg',
+    options.BlendingMode.blend_to_frame_world_space.idx: 'icons/blend-frame-world-space.svg',
+    options.BlendingMode.towards_world_space.idx: 'icons/towards-world-space.svg',
+    options.BlendingMode.blend_to_infinity.idx: 'icons/blend-infinity.svg',
+    options.BlendingMode.blend_to_infinity_world_space.idx: 'icons/blend-infinity-world-space.svg',
+    options.BlendingMode.blend_to_undo.idx: 'icons/blend-undo.svg',
 }
 
 
@@ -393,8 +404,15 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
 
         self.slider.setStyleSheet(self.slider_style_normal)
 
+        # frames to blend to in the blend to frame modes, A on the left side of the slider and B on the right side
+        frame_a, frame_b = options.load_blend_frames()
+        self.frame_a_spin = self.create_frame_spin_box(frame_a, 'Frame A: blend to this frame on the left side')
+        self.frame_b_spin = self.create_frame_spin_box(frame_b, 'Frame B: blend to this frame on the right side')
+
         slider_layout.setAlignment(self.slider, Qt.AlignCenter)
+        slider_layout.addWidget(self.frame_a_spin)
         slider_layout.addWidget(self.slider)
+        slider_layout.addWidget(self.frame_b_spin)
 
         # slider value label and version label
         slider_label_layout = QHBoxLayout(main_widget)
@@ -465,6 +483,8 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.idle_callback = om.MEventMessage.addEventCallback('idle', self.slider_changed)
 
         if self.live_preview:
+            self.capture_mode_data()
+
             # disable undo on first call, so we don't get 2 undos in queue
             # both press and release add to the same cache, so it should be safe
             cmds.undoInfo(stateWithoutFlush=False)
@@ -504,13 +524,14 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         if self.live_preview:
             cmds.tweener(t=blend, newCache=False, type=self.interpolation_mode.idx)
         else:
+            self.capture_mode_data()
             cmds.tweener(t=blend, newCache=True, type=self.interpolation_mode.idx)
 
             if options.load_tick_draw_special():
                 tween.tick_draw_special_custom(special=True)
 
         mode = options.load_interpolation_mode()
-        default_value = 5000 if mode is options.BlendingMode.between else 0
+        default_value = 5000 if mode in options.BlendingMode.between_modes else 0
         self.slider.setValue(default_value)
         self.slider_label.setText('')
 
@@ -519,12 +540,37 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
     def fraction_clicked(self, button):
         value = button.value
 
+        self.capture_mode_data()
         cmds.undoInfo(openChunk=True, chunkName="tweener")
         try:
             cmds.tweener(t=value, newCache=True, type=self.interpolation_mode.idx)
             # cmds.tweener(t=value, newCache=False, type=self.interpolation_mode.idx)
         finally:
             cmds.undoInfo(closeChunk=True)
+
+    def create_frame_spin_box(self, frame, tooltip):
+        """
+        Creates a field for one of the frames used by the blend to frame modes
+        """
+        spin_box = QSpinBox()
+        spin_box.setRange(-1000000, 1000000)
+        spin_box.setValue(int(round(frame)))
+        spin_box.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        spin_box.setAlignment(Qt.AlignCenter)
+        spin_box.setFixedWidth(apply_dpi_scaling(44))
+        spin_box.setToolTip(tooltip)
+        spin_box.valueChanged.connect(self.blend_frames_changed)
+        return spin_box
+
+    def blend_frames_changed(self, *args):
+        options.save_blend_frames(self.frame_a_spin.value(), self.frame_b_spin.value())
+
+    def capture_mode_data(self):
+        """
+        Captures data a mode needs, which can not be gathered from within the tweener command
+        """
+        if self.interpolation_mode == options.BlendingMode.blend_to_undo:
+            animdata.capture_undo_values()
 
     def load_preferences(self):
         # interpolation mode, the mode button and combo box are updated by set_mode() after loading preferences
@@ -578,6 +624,11 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.interpolation_mode = mode
         self.sync_mode_buttons()
         self.sync_mode_combo()
+
+        is_frame_mode = mode in options.BlendingMode.frame_modes
+        self.frame_a_spin.setVisible(is_frame_mode)
+        self.frame_b_spin.setVisible(is_frame_mode)
+
         self.update_slider_range()
         self.update_preset_buttons()
 
@@ -626,7 +677,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         overshoot = options.load_overshoot()
         mode = options.load_interpolation_mode()
 
-        if mode == options.BlendingMode.between:
+        if mode in options.BlendingMode.between_modes:
             min_value = -5000 if overshoot else 0
             max_value = 15000 if overshoot else 10000
             self.slider.setValue(5000)
@@ -647,7 +698,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         overshoot = self.overshoot_btn.isChecked()
 
         # without overshoot
-        if not overshoot and self.interpolation_mode == options.BlendingMode.between:
+        if not overshoot and self.interpolation_mode in options.BlendingMode.between_modes:
             self.preset_0_btn.set_value(0.0000)
             self.preset_1_btn.set_value(0.1250)
             self.preset_2_btn.set_value(0.2500)
@@ -670,7 +721,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             self.preset_8_btn.set_value(1.0000)
 
         # with overshoot
-        if overshoot and self.interpolation_mode == options.BlendingMode.between:
+        if overshoot and self.interpolation_mode in options.BlendingMode.between_modes:
             self.preset_0_btn.set_value(-0.5000)
             self.preset_1_btn.set_value(-0.2500)
             self.preset_2_btn.set_value(0.0000)
@@ -903,7 +954,7 @@ class PresetButton(QPushButton):
 
         self.overshoot_angle = min(360.0, max(-360.0, self.overshoot_angle))
 
-        if self.angle < 0.0 and options.load_overshoot() and options.load_interpolation_mode() == options.BlendingMode.between:
+        if self.angle < 0.0 and options.load_overshoot() and options.load_interpolation_mode() in options.BlendingMode.between_modes:
             self.overshoot_angle = self.angle
             self.angle = 0
 

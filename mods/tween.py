@@ -49,6 +49,21 @@ def interpolate(blend, mode):
     elif mode == options.BlendingMode.default:
         interpolate_default(blend)
 
+    elif mode in options.BlendingMode.world_space_modes:
+        interpolate_world_space(blend, mode)
+
+    elif mode == options.BlendingMode.blend_to_ease:
+        interpolate_blend_to_ease(blend)
+
+    elif mode == options.BlendingMode.blend_to_frame:
+        interpolate_blend_to_frame(blend)
+
+    elif mode == options.BlendingMode.blend_to_infinity:
+        interpolate_blend_to_infinity(blend)
+
+    elif mode in [options.BlendingMode.blend_to_buffer, options.BlendingMode.blend_to_undo]:
+        interpolate_blend_to_target(blend)
+
     elif mode == options.BlendingMode.ease_in_out:
         interpolate_ease_in_out(blend)
 
@@ -518,6 +533,123 @@ def restore_values():
     for curve_fn, key_group in animdata.curve_key_values.items():
         for i in range(len(key_group.key_index)):
             curve_fn.setValue(key_group.key_index[i], key_group.value[i], change=animdata.anim_cache)
+
+
+def interpolate_blend_to_ease(t):
+    """
+    Gradually blend the current keys to a perfect ease in (negative) or ease out (positive) between the neighbouring
+    keys. Unlike Ease In | Out the current key values are kept at 0.
+    """
+
+    exponent = 10.0 * abs(t)
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        for i in range(len(key_group.key_index)):
+            duration = key_group.next_time[i] - key_group.prev_time[i]
+            u = (key_group.time[i] - key_group.prev_time[i]) / duration if duration else 0.0
+            value = key_group.value[i]
+
+            if t < 0:
+                new_value = key_group.prev_value[i] + (value - key_group.prev_value[i]) * pow(u, exponent)
+            else:
+                new_value = key_group.next_value[i] - (key_group.next_value[i] - value) * pow(1.0 - u, exponent)
+
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_blend_to_frame(t):
+    """
+    Blend keys to the value at frame A (negative) or frame B (positive).
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        frame_values = key_group.curve_data.get('frame_values')
+        if frame_values is None:
+            continue
+
+        target = frame_values[0] if t < 0 else frame_values[1]
+        for i in range(len(key_group.key_index)):
+            new_value = lerp_between(key_group.value[i], target, abs(t))
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_blend_to_infinity(t):
+    """
+    Blend keys to the continued motion of the next key (negative) or the previous key (positive), like an infinity
+    of the neighbouring animation. At the ends of the curve the motion is taken through the curve infinity.
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        lines = key_group.curve_data.get('infinity')
+        if lines is None:
+            continue
+
+        for i in range(len(key_group.key_index)):
+            prev_time, prev_value, prev_slope, next_time, next_value, next_slope = lines[i]
+            if t < 0:
+                target = next_value + next_slope * (key_group.time[i] - next_time)
+            else:
+                target = prev_value + prev_slope * (key_group.time[i] - prev_time)
+
+            new_value = lerp_between(key_group.value[i], target, abs(t))
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_blend_to_target(t):
+    """
+    Blend keys to target values, the buffer curve or the values before the last undo step. Positive values blend
+    towards the target, negative values go further in the opposite direction.
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        targets = key_group.curve_data.get('target_values')
+        if targets is None:
+            continue
+
+        for i in range(len(key_group.key_index)):
+            if targets[i] is None:
+                continue
+
+            new_value = lerp_between(key_group.value[i], targets[i], t)
+            curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_world_space(t, mode):
+    """
+    Blend the world space translation (linear) and rotation (spherical) of objects. Tweener goes from the previous
+    pose (0) to the next pose (1), the other modes blend from the current pose to the pose on the left (negative)
+    or right (positive) side.
+    """
+
+    unit = om.MTime.uiUnit()
+
+    for world_object in animdata.world_space_objects:
+        curves = world_object['curves']
+
+        for frame in world_object['frames']:
+            if mode in options.BlendingMode.between_modes:
+                start, end, fraction = frame['neg'], frame['pos'], t
+            else:
+                start, end, fraction = frame['current'], frame['neg'] if t < 0 else frame['pos'], abs(t)
+
+            start_tm = om.MTransformationMatrix(start)
+            end_tm = om.MTransformationMatrix(end)
+            start_translation = start_tm.translation(om.MSpace.kWorld)
+            translation = start_translation + (end_tm.translation(om.MSpace.kWorld) - start_translation) * fraction
+            rotation = utils.slerp(start_tm.rotation(asQuaternion=True), end_tm.rotation(asQuaternion=True), fraction)
+
+            translate, rotate = animdata.world_to_local(world_object, frame, translation, rotation)
+            values = translate + rotate
+
+            mtime = om.MTime(frame['time'], unit)
+            for attr, value in zip(animdata.WORLD_SPACE_ATTRIBUTES, values):
+                curve_fn = curves.get(attr)
+                if curve_fn is None:
+                    continue
+
+                index = curve_fn.find(mtime)
+                if index is not None:
+                    curve_fn.setValue(index, value, change=animdata.anim_cache)
 
 
 def lerp_pivot(pivot, value, t):

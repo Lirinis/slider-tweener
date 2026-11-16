@@ -4,6 +4,7 @@ mods.utils
 Functions for getting objects, curves, keys etc.
 """
 from collections import namedtuple
+import math
 import sys
 
 import maya.api.OpenMaya as om
@@ -234,14 +235,14 @@ def get_selected_anim_curves():
     return curve_dict.values()
 
 
-def get_anim_curve_target_node_name(anim_curve):
+def get_anim_curve_target_node(anim_curve):
     """
-    Get the name of the node driven by an animation curve, following animation layer blend nodes.
+    Get the node driven by an animation curve, following animation layer blend nodes.
 
     :param anim_curve: Animation curve node
     :type anim_curve: maya.api.OpenMaya.MFnDependencyNode
-    :return: Absolute name of the driven node or None if it could not be found
-    :rtype: str or None
+    :return: The driven node or None if it could not be found
+    :rtype: maya.api.OpenMaya.MObject or None
     """
 
     plug = anim_curve.findPlug('output', True)
@@ -253,7 +254,7 @@ def get_anim_curve_target_node_name(anim_curve):
 
         node = destinations[0].node()
         if node.apiType() not in animlayers.BLEND_NODE_TYPES:
-            return om.MFnDependencyNode(node).absoluteName()
+            return node
 
         try:
             plug = om.MFnDependencyNode(node).findPlug('output', True)
@@ -261,6 +262,23 @@ def get_anim_curve_target_node_name(anim_curve):
             return None
 
     return None
+
+
+def get_anim_curve_target_node_name(anim_curve):
+    """
+    Get the name of the node driven by an animation curve, following animation layer blend nodes.
+
+    :param anim_curve: Animation curve node
+    :type anim_curve: maya.api.OpenMaya.MFnDependencyNode
+    :return: Absolute name of the driven node or None if it could not be found
+    :rtype: str or None
+    """
+
+    node = get_anim_curve_target_node(anim_curve)
+    if node is None:
+        return None
+
+    return om.MFnDependencyNode(node).absoluteName()
 
 
 def get_attribute_default_value(plug):
@@ -492,6 +510,53 @@ def lerp_time(value_a, time_a, value_b, time_b, time):
         return value_a
 
     return value_a + (value_b - value_a) * (time - time_a) / (time_b - time_a)
+
+
+def slerp(a, b, fraction):
+    """
+    Spherical interpolation between two rotations along the shortest path. Fractions outside [0;1] extrapolate.
+
+    :type a: maya.api.OpenMaya.MQuaternion
+    :type b: maya.api.OpenMaya.MQuaternion
+    :type fraction: float
+    :rtype: maya.api.OpenMaya.MQuaternion
+    """
+    if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0:
+        b = om.MQuaternion(-b.x, -b.y, -b.z, -b.w)
+
+    axis, angle = (a.inverse() * b).asAxisAngle()
+    return a * om.MQuaternion(angle * fraction, axis)
+
+
+def rigid_transform_power(matrix, power):
+    """
+    Raise a rigid transformation (rotation and translation) to a power, as a screw motion. A power of 2 applies the
+    transformation twice, -1 is the inverse and fractions move along the same screw motion.
+
+    :type matrix: maya.api.OpenMaya.MMatrix
+    :type power: float
+    :rtype: maya.api.OpenMaya.MMatrix
+    """
+    tm = om.MTransformationMatrix(matrix)
+    rotation = tm.rotation(asQuaternion=True)
+    translation = om.MVector(tm.translation(om.MSpace.kWorld))
+    axis, angle = rotation.asAxisAngle()
+
+    if abs(angle) < 1e-9 or axis.length() < 1e-9:
+        new_rotation = om.MQuaternion()
+        new_translation = translation * power
+    else:
+        axis.normalize()
+        along = translation * axis  # dot product, the translation along the screw axis
+        across = translation - axis * along
+        center = (across + (axis ^ across) / math.tan(angle * 0.5)) * 0.5  # a point on the screw axis
+        new_rotation = om.MQuaternion(angle * power, axis)
+        new_translation = center - center.rotateBy(new_rotation) + axis * (along * power)
+
+    result = om.MTransformationMatrix()
+    result.setRotation(new_rotation)
+    result.setTranslation(new_translation, om.MSpace.kWorld)
+    return result.asMatrix()
 
 
 def clamp(value, min_value, max_value):

@@ -48,12 +48,21 @@ explore each type. See the description of each mode below.
 | <img src="icons/towards.svg" width="20" height="20"> | Blend to Neighbors | Interpolates towards two adjacent keys based on the current key. |
 | <img src="icons/average.svg" width="20" height="20"> | Average | Interpolates towards the average value of the selected keys.            |
 |  <img src="icons/curve.svg" width="20" height="20">  | Curve   | Interpolates along the curve formed by the two adjacent keys' tangents. |
-| <img src="icons/default.svg" width="20" height="20"> | Default | Interpolates towards or away from the default value of each attribute.  |
+| <img src="icons/default.svg" width="20" height="20"> | Blend to Default | Interpolates towards or away from the default value of each attribute. |
 
 The following modes are only available from the mode drop-down. They work like the corresponding animBot sliders.
 
 | Icon | Mode | Description |
 |:----:|:-----|:------------|
+| <img src="icons/tweener-world-space.svg" width="20" height="20"> | Tweener World Space | Like Tweener, but blends the world space position and rotation of objects, ignoring the hierarchy. |
+| <img src="icons/towards-world-space.svg" width="20" height="20"> | Blend to Neighbors World Space | Like Blend to Neighbors, but in world space. |
+| <img src="icons/blend-buffer.svg" width="20" height="20"> | Blend to Buffer | Blends keys to the Graph Editor buffer curves (Curves > Buffer Curve Snapshot). |
+| <img src="icons/blend-ease.svg" width="20" height="20"> | Blend to Ease | Gradually blends the current keys to a perfect ease in (left) or ease out (right). |
+| <img src="icons/blend-frame.svg" width="20" height="20"> | Blend to Frame | Blends keys to the pose at frame A (left) or frame B (right), set in the fields next to the slider. |
+| <img src="icons/blend-frame-world-space.svg" width="20" height="20"> | Blend to Frame World Space | Like Blend to Frame, but in world space. |
+| <img src="icons/blend-infinity.svg" width="20" height="20"> | Blend to Infinity | Blends keys to the continued motion of the next (left) or previous (right) key, through the curve infinity at the ends. |
+| <img src="icons/blend-infinity-world-space.svg" width="20" height="20"> | Blend to Infinity World Space | Like Blend to Infinity, but continues the world space motion. |
+| <img src="icons/blend-undo.svg" width="20" height="20"> | Blend to Undo | Gradually undoes the last change of the animation (right) or exaggerates it (left). |
 | <img src="icons/ease-in-out.svg" width="20" height="20"> | Ease In \| Out | Recalculates the keys in a perfect ease in (left) or ease out (right) between the adjacent keys, ignoring the current values. |
 | <img src="icons/gap-stitcher.svg" width="20" height="20"> | Gap Stitcher | Smooths the biggest jump (the gap) into an ease in ease out transition, while maintaining the animation details. |
 | <img src="icons/noise-wave.svg" width="20" height="20"> | Noise \| Wave | Adds random noise (left) or an alternating wave (right) based on the value range of the keys. |
