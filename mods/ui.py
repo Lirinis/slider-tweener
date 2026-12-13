@@ -297,48 +297,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         mode_combo_layout.addWidget(self.mode_combo)
         main_layout.addLayout(mode_combo_layout)
 
-        # fraction buttons
-        self.preset_widget = QWidget(main_widget)
-        main_layout.addWidget(self.preset_widget)
-
-        self.preset_widget.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Minimum)
-
-        preset_layout = QHBoxLayout(self.preset_widget)
-        preset_layout.setContentsMargins(0, 0, 0, 0)
-
-        preset_layout.setSpacing(apply_dpi_scaling(2))
-        rad = apply_dpi_scaling(12)
-        self.preset_0_btn = PresetButton(radius=rad, fraction=0.0000)
-        self.preset_1_btn = PresetButton(radius=rad, fraction=0.1667)
-        self.preset_2_btn = PresetButton(radius=rad, fraction=0.2500)
-        self.preset_3_btn = PresetButton(radius=rad, fraction=0.3333)
-        self.preset_4_btn = PresetButton(radius=rad, fraction=0.5000)
-        self.preset_5_btn = PresetButton(radius=rad, fraction=0.6667)
-        self.preset_6_btn = PresetButton(radius=rad, fraction=0.7500)
-        self.preset_7_btn = PresetButton(radius=rad, fraction=0.8333)
-        self.preset_8_btn = PresetButton(radius=rad, fraction=1.0000)
-
-        self.preset_0_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_0_btn))
-        self.preset_1_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_1_btn))
-        self.preset_2_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_2_btn))
-        self.preset_3_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_3_btn))
-        self.preset_4_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_4_btn))
-        self.preset_5_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_5_btn))
-        self.preset_6_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_6_btn))
-        self.preset_7_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_7_btn))
-        self.preset_8_btn.clicked.connect(lambda: self.fraction_clicked(self.preset_8_btn))
-
-        preset_layout.addWidget(self.preset_0_btn)
-        preset_layout.addWidget(self.preset_1_btn)
-        preset_layout.addWidget(self.preset_2_btn)
-        preset_layout.addWidget(self.preset_3_btn)
-        preset_layout.addWidget(self.preset_4_btn)
-        preset_layout.addWidget(self.preset_5_btn)
-        preset_layout.addWidget(self.preset_6_btn)
-        preset_layout.addWidget(self.preset_7_btn)
-        preset_layout.addWidget(self.preset_8_btn)
-
-        # slider
+        # slider (preset points are drawn directly on the slider groove)
         slider_widget = QWidget(main_widget)
         main_layout.addSpacerItem(QSpacerItem(1, 8, QSizePolicy.MinimumExpanding, QSizePolicy.MinimumExpanding))
         main_layout.addWidget(slider_widget)
@@ -348,7 +307,16 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         slider_layout.setContentsMargins(0, 0, 0, 0)
         slider_layout.setSpacing(apply_dpi_scaling(4))
 
-        self.slider = QSlider(Qt.Horizontal)
+        groove_height = apply_dpi_scaling(10)
+        groove_margin = apply_dpi_scaling(4)
+        handle_border = apply_dpi_scaling(1)
+        handle_margin = apply_dpi_scaling(-3) - handle_border
+        handle_width = groove_height - 2 * handle_margin - 2 * handle_border
+        handle_border_radius = int((handle_width + handle_border * 2) / 2.0)
+
+        self.slider = PresetSlider(groove_height=groove_height,
+                                   groove_margin=groove_margin,
+                                   handle_size=handle_width + 2 * handle_border)
         self.slider.setFixedHeight(widget_height + apply_dpi_scaling(3))
         self.slider.setMinimumWidth(apply_dpi_scaling(100))
         self.slider.setTickInterval(1)
@@ -356,53 +324,24 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.slider.sliderPressed.connect(self.slider_pressed)
         self.slider.valueChanged.connect(self.slider_changed)
         self.slider.sliderReleased.connect(self.slider_released)
+        self.slider.presetClicked.connect(self.fraction_clicked)
 
-        groove_height = apply_dpi_scaling(10)
-        groove_border_radius = int(groove_height / 2.0)
-        groove_margin = apply_dpi_scaling(4)
-        handle_border = apply_dpi_scaling(1)
-        handle_margin = apply_dpi_scaling(-3) - handle_border
-        handle_width = groove_height - 2 * handle_margin - 2 * handle_border
-        handle_border_radius = int((handle_width + handle_border * 2) / 2.0)
-
-        self.slider_style_normal = ("QSlider::groove:horizontal {"
-                                    "background-color: #2B2B2B;"
-                                    "border: 0px solid #2B2B2B;"
-                                    "height: %spx;"
-                                    "border-radius: %spx;"
-                                    "margin: 0 %spx; padding: 0;"
-                                    "}"
-                                    "QSlider::handle:horizontal {"
-                                    "background: #BDBDBD;"
-                                    "width: %spx;"  # groove height = 10, plus margin -3px * 2 === 16px
-                                    "border: %spx solid #2b2b2b;"
-                                    "border-radius: %spx;"
-                                    "margin: %spx 0; padding: 0;"  # negative margin expands outside groove
-                                    "}" % (groove_height, groove_border_radius,
-                                           groove_margin,
-                                           handle_width, handle_border,
-                                           handle_border_radius, handle_margin))
-
-        self.slider_style_overshoot = ("QSlider::groove:horizontal {"
-                                       "background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
-                                       "stop:0.25 #48AAB5, stop:0.250001 #2B2B2B, stop: 0.75 #2B2B2B, stop:0.750001 #48AAB5);"
-                                       "border: 0px solid #2B2B2B;"
-                                       "height: %spx;"
-                                       "border-radius: %spx;"
-                                       "margin: 0 %spx; padding: 0;"
-                                       "}"
-                                       "QSlider::handle:horizontal {"
-                                       "background: #BDBDBD;"
-                                       "width: %spx;"  # groove height = 10, plus margin -3px * 2 === 16px
-                                       "border: %spx solid #2b2b2b;"
-                                       "border-radius: %spx;"
-                                       "margin: %spx 0; padding: 0;"  # negative margin expands outside groove
-                                       "}" % (groove_height, groove_border_radius,
-                                              groove_margin,
-                                              handle_width, handle_border,
-                                              handle_border_radius, handle_margin))
-
-        self.slider.setStyleSheet(self.slider_style_normal)
+        # the groove (with its preset points) is painted by PresetSlider, the stylesheet only draws the handle
+        self.slider.setStyleSheet("QSlider::groove:horizontal {"
+                                  "background: transparent;"
+                                  "border: 0px;"
+                                  "height: %spx;"
+                                  "margin: 0 %spx; padding: 0;"
+                                  "}"
+                                  "QSlider::handle:horizontal {"
+                                  "background: #BDBDBD;"
+                                  "width: %spx;"  # groove height = 10, plus margin -3px * 2 === 16px
+                                  "border: %spx solid #2b2b2b;"
+                                  "border-radius: %spx;"
+                                  "margin: %spx 0; padding: 0;"  # negative margin expands outside groove
+                                  "}" % (groove_height, groove_margin,
+                                         handle_width, handle_border,
+                                         handle_border_radius, handle_margin))
 
         # frames to blend to in the blend to frame modes, A on the left side of the slider and B on the right side
         frame_a, frame_b = options.load_blend_frames()
@@ -467,7 +406,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         options.save_toolbar(checked)
 
     def popup_presets_clicked(self, checked):
-        self.preset_widget.setVisible(checked)
+        self.slider.set_presets_visible(checked)
         options.save_presets(checked)
 
     def popup_tick_draw_special_clicked(self, checked):
@@ -537,9 +476,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
 
         om.MEventMessage.removeCallback(self.idle_callback)
 
-    def fraction_clicked(self, button):
-        value = button.value
-
+    def fraction_clicked(self, value):
         self.capture_mode_data()
         cmds.undoInfo(openChunk=True, chunkName="tweener")
         try:
@@ -605,7 +542,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             v_tds = options.load_tick_draw_special()
             self.toolbar_widget.setVisible(v_t)
             self.toolbar_action.setChecked(v_t)
-            self.preset_widget.setVisible(v_p)
+            self.slider.set_presets_visible(v_p)
             self.preset_action.setChecked(v_p)
             self.tick_draw_special_action.setChecked(v_tds)
         except Exception as e:
@@ -689,59 +626,23 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.slider.setMinimum(min_value)
         self.slider.setMaximum(max_value)
 
-        if overshoot:
-            self.slider.setStyleSheet(self.slider_style_overshoot)
-        else:
-            self.slider.setStyleSheet(self.slider_style_normal)
+        self.slider.set_overshoot(overshoot)
 
     def update_preset_buttons(self):
-        overshoot = self.overshoot_btn.isChecked()
+        """
+        Updates the preset points drawn on the slider for the current mode and overshoot state
+        """
+        between = self.interpolation_mode in options.BlendingMode.between_modes
 
-        # without overshoot
-        if not overshoot and self.interpolation_mode in options.BlendingMode.between_modes:
-            self.preset_0_btn.set_value(0.0000)
-            self.preset_1_btn.set_value(0.1250)
-            self.preset_2_btn.set_value(0.2500)
-            self.preset_3_btn.set_value(0.3333)
-            self.preset_4_btn.set_value(0.5000)
-            self.preset_5_btn.set_value(0.6667)
-            self.preset_6_btn.set_value(0.7500)
-            self.preset_7_btn.set_value(0.8750)
-            self.preset_8_btn.set_value(1.0000)
-        elif not overshoot:
-            # all other modes use the range [-1;1]
-            self.preset_0_btn.set_value(-1.0000)
-            self.preset_1_btn.set_value(-0.6667)
-            self.preset_2_btn.set_value(-0.5000)
-            self.preset_3_btn.set_value(-0.3333)
-            self.preset_4_btn.set_value(0.0000)
-            self.preset_5_btn.set_value(0.3333)
-            self.preset_6_btn.set_value(0.5000)
-            self.preset_7_btn.set_value(0.6667)
-            self.preset_8_btn.set_value(1.0000)
+        # four preset points on each side of the center: -100%, -75%, -50%, -25%, 25%, 50%, 75%, 100%
+        # between modes are centered at 0.5 with half range 0.5, all other modes are centered at 0 with half range 1
+        center, half_range = (0.5, 0.5) if between else (0.0, 1.0)
+        steps = (-1.0, -0.75, -0.5, -0.25, 0.25, 0.5, 0.75, 1.0)
+        presets = [center + half_range * step for step in steps]
 
-        # with overshoot
-        if overshoot and self.interpolation_mode in options.BlendingMode.between_modes:
-            self.preset_0_btn.set_value(-0.5000)
-            self.preset_1_btn.set_value(-0.2500)
-            self.preset_2_btn.set_value(0.0000)
-            self.preset_3_btn.set_value(0.2500)
-            self.preset_4_btn.set_value(0.5000)
-            self.preset_5_btn.set_value(0.7500)
-            self.preset_6_btn.set_value(1.0000)
-            self.preset_7_btn.set_value(1.2500)
-            self.preset_8_btn.set_value(1.5000)
-        elif overshoot:
-            # all other modes use the range [-2;2]
-            self.preset_0_btn.set_value(-2.0000)
-            self.preset_1_btn.set_value(-1.5000)
-            self.preset_2_btn.set_value(-1.0000)
-            self.preset_3_btn.set_value(-0.5000)
-            self.preset_4_btn.set_value(0.0000)
-            self.preset_5_btn.set_value(0.5000)
-            self.preset_6_btn.set_value(1.0000)
-            self.preset_7_btn.set_value(1.5000)
-            self.preset_8_btn.set_value(2.0000)
+        labels = ['%+d%%' % round(step * 100) for step in steps]
+
+        self.slider.set_presets(presets, labels)
 
     @staticmethod
     def keyhammer_button_clicked():
@@ -871,95 +772,155 @@ class ModeButton(QPushButton):
         return self.interpolation_mode
 
 
-class PresetButton(QPushButton):
+class PresetSlider(QSlider):
     """
-    Subclass for creating and drawing the fraction buttons
+    Horizontal slider with clickable preset points drawn directly on its groove.
+    Dragging the handle blends interactively, clicking a preset point applies that preset value.
     """
 
-    def __init__(self, radius, fraction):
-        super(PresetButton, self).__init__()
+    presetClicked = Signal(float)
 
-        self.value = 0
-        self.angle = 0
-        self.overshoot_angle = 0
-        self.set_value(fraction)  # also sets angle
+    def __init__(self, groove_height, groove_margin, handle_size, parent=None):
+        super(PresetSlider, self).__init__(Qt.Horizontal, parent)
 
-        stroke_w = apply_dpi_scaling(2)
-        self.padding_y = apply_dpi_scaling(3)
-        self.padding_x = apply_dpi_scaling(3)
-        self.pie_rect_size = radius + stroke_w
-        self.rect = QRect(self.padding_x, self.padding_y + stroke_w, self.pie_rect_size, self.pie_rect_size)
+        self.groove_height = groove_height
+        self.groove_margin = groove_margin
+        self.handle_size = handle_size
 
-        # self.setFixedWidth(radius + self.padding_x * 2 + stroke_w)
-        self.setFixedHeight(radius + 3 * stroke_w + self.padding_y * 2)
-        # self.setFixedSize(radius + self.padding_x * 2 + stroke_w, radius + 3 * stroke_w + self.padding_y * 2)
-        self.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Minimum)
+        self.presets = []
+        self.preset_labels = []
+        self.presets_visible = True
+        self.overshoot = False
+        self.hover_index = -1
 
-        self.stroke_color = QColor(0, 0, 0)
-        self.stroke_color.setNamedColor('#3A3A3A')  # maya semi dark gray
-        self.base_color = QColor(0, 0, 0)
-        self.base_color.setNamedColor('#BDBDBD')  # maya light gray
-        self.accent_color = QColor(0, 0, 0)
-        self.accent_color.setNamedColor('#DF6E41')  # maya orange
-        self.overshoot_color = QColor(0, 0, 0)
-        self.overshoot_color.setNamedColor('#48AAB5')  # maya teal
+        self.groove_color = QColor('#2B2B2B')
+        self.overshoot_color = QColor('#48AAB5')  # maya teal
+        self.point_color = QColor(189, 189, 189, 120)
+        self.point_hover_color = QColor('#DF6E41')  # maya orange
+
+        self.setMouseTracking(True)
+
+    def set_presets(self, presets, labels=None):
+        self.presets = list(presets)
+        self.preset_labels = list(labels) if labels else ['%g%%' % round(p * 100.0, 2) for p in self.presets]
+        self.hover_index = -1
+        self.update()
+
+    def set_presets_visible(self, visible):
+        self.presets_visible = visible
+        self.hover_index = -1
+        self.setToolTip('')
+        self.update()
+
+    def set_overshoot(self, overshoot):
+        self.overshoot = overshoot
+        self.update()
+
+    def value_to_x(self, value):
+        """
+        Horizontal pixel position of the handle center for a slider value
+        """
+        span = self.width() - 2 * self.groove_margin - self.handle_size
+        pos = QStyle.sliderPositionFromValue(self.minimum(), self.maximum(), int(round(value)), max(0, span))
+        return self.groove_margin + self.handle_size / 2.0 + pos
+
+    def preset_x(self, preset):
+        return self.value_to_x(preset * 10000.0)
+
+    def handle_rect(self):
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        return self.style().subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+
+    def preset_at(self, pos):
+        """
+        Index of the preset point under the mouse, or -1. The handle has priority so it can always be dragged.
+        """
+        if not self.presets_visible or self.handle_rect().contains(pos):
+            return -1
+
+        best_index = -1
+        best_distance = apply_dpi_scaling(6)
+        for i, preset in enumerate(self.presets):
+            distance = abs(pos.x() - self.preset_x(preset))
+            if distance <= best_distance:
+                best_index = i
+                best_distance = distance
+
+        return best_index
 
     def paintEvent(self, event):
-        # draw the normal button
-        super(PresetButton, self).paintEvent(event)
-
-        # init painter
         painter = QPainter(self)
-        painter.begin(self)
         painter.setRenderHint(QPainter.Antialiasing)
 
-        x = (self.geometry().width() - (
-                self.padding_x * 2 + self.pie_rect_size)) / 2
-        painter.translate(x, 0)
+        # groove
+        groove = QRectF(self.groove_margin, (self.height() - self.groove_height) / 2.0,
+                        self.width() - 2 * self.groove_margin, self.groove_height)
+        radius = self.groove_height / 2.0
 
-        # base area
+        if self.overshoot:
+            gradient = QLinearGradient(groove.left(), 0, groove.right(), 0)
+            gradient.setColorAt(0.25, self.overshoot_color)
+            gradient.setColorAt(0.250001, self.groove_color)
+            gradient.setColorAt(0.75, self.groove_color)
+            gradient.setColorAt(0.750001, self.overshoot_color)
+            brush = QBrush(gradient)
+        else:
+            brush = QBrush(self.groove_color)
+
         painter.setPen(Qt.NoPen)
-        painter.setBrush(self.stroke_color)
-        painter.drawPie(self.rect, (self.angle - 90.0) * -16,
-                        (360 - self.angle) * -16)
+        painter.setBrush(brush)
+        painter.drawRoundedRect(groove, radius, radius)
 
-        # highlighted area
-        if 0 < abs(self.angle) < 360:
-            painter.setPen(QPen(self.stroke_color, apply_dpi_scaling(1)))
-        painter.setBrush(self.accent_color)
-        painter.drawPie(self.rect, 90.0 * 16, self.angle * -16)
+        # preset points
+        if self.presets_visible:
+            center_y = groove.center().y()
+            point_radius = apply_dpi_scaling(2, asfloat=True)
+            hover_radius = apply_dpi_scaling(3.5, asfloat=True)
 
-        # overshoot area
-        if 0 < abs(self.overshoot_angle) < 360:
-            painter.setPen(QPen(self.stroke_color, apply_dpi_scaling(1)))
-        painter.setBrush(self.overshoot_color)
-        painter.drawPie(self.rect, 90.0 * 16, self.overshoot_angle * -16)
-
-        # stroke
-        painter.setPen(QPen(self.stroke_color, apply_dpi_scaling(1)))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawEllipse(self.rect)
+            for i, preset in enumerate(self.presets):
+                x = self.preset_x(preset)
+                if i == self.hover_index:
+                    painter.setBrush(self.point_hover_color)
+                    painter.drawEllipse(QPointF(x, center_y), hover_radius, hover_radius)
+                else:
+                    painter.setBrush(self.point_color)
+                    painter.drawEllipse(QPointF(x, center_y), point_radius, point_radius)
 
         painter.end()
 
-    def set_value(self, fraction):
-        self.value = fraction
+        # the stylesheet draws the handle on top, its groove is transparent
+        super(PresetSlider, self).paintEvent(event)
 
-        self.angle = min(360.0, max(-360.0, fraction * 360.0))
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            index = self.preset_at(event.pos())
+            if index != -1:
+                self.presetClicked.emit(self.presets[index])
+                event.accept()
+                return
 
-        if fraction >= 0.0:
-            self.overshoot_angle = max(0.0, (fraction - 1.0) * 360.0)
-        else:
-            self.overshoot_angle = min(0.0, (fraction + 1.0) * 360.0)
+        super(PresetSlider, self).mousePressEvent(event)
 
-        self.overshoot_angle = min(360.0, max(-360.0, self.overshoot_angle))
+    def mouseMoveEvent(self, event):
+        if not self.isSliderDown():
+            index = self.preset_at(event.pos())
+            if index != self.hover_index:
+                self.hover_index = index
+                if index != -1:
+                    self.setToolTip(self.preset_labels[index])
+                else:
+                    self.setToolTip('')
+                self.update()
 
-        if self.angle < 0.0 and options.load_overshoot() and options.load_interpolation_mode() in options.BlendingMode.between_modes:
-            self.overshoot_angle = self.angle
-            self.angle = 0
+        super(PresetSlider, self).mouseMoveEvent(event)
 
-        # self.setToolTip(tooltip)
-        self.update()
+    def leaveEvent(self, event):
+        if self.hover_index != -1:
+            self.hover_index = -1
+            self.update()
+
+        super(PresetSlider, self).leaveEvent(event)
 
 
 def apply_dpi_scaling(value, asfloat=False):
