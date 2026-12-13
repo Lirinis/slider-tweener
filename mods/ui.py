@@ -150,6 +150,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.dragging = False
         self.busy = False
         self.live_preview = True
+        self.window_drag_offset = None  # set while the floating window is dragged by its empty space
 
         # define window dimensions
         self.setMinimumWidth(apply_dpi_scaling(418))
@@ -273,30 +274,6 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         misc_button_layout.addSpacerItem(QSpacerItem(8, 1, QSizePolicy.Minimum, QSizePolicy.Minimum))
         misc_button_layout.addWidget(self.live_preview_btn)
 
-        # mode combo box (icon + name for every blending mode, synced with the mode buttons)
-        mode_combo_layout = QHBoxLayout()
-        mode_combo_layout.setContentsMargins(0, 0, 0, 0)
-        mode_combo_layout.setSpacing(apply_dpi_scaling(4))
-
-        mode_combo_label = QLabel('Mode:')
-
-        self.mode_combo = QComboBox()
-        self.mode_combo.setFixedHeight(apply_dpi_scaling(22))
-        self.mode_combo.setIconSize(QSize(apply_dpi_scaling(18), apply_dpi_scaling(18)))
-        self.mode_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-
-        for mode in options.BlendingMode.modes:
-            icon_path = g.plugin_path + '/' + MODE_ICONS[mode.idx]
-            self.mode_combo.addItem(QIcon(icon_path), mode.name, mode.idx)
-            self.mode_combo.setItemData(self.mode_combo.count() - 1, mode.tooltip, Qt.ToolTipRole)
-
-        self.mode_combo.setToolTip('Blending mode')
-        self.mode_combo.currentIndexChanged.connect(self.mode_combo_changed)
-
-        mode_combo_layout.addWidget(mode_combo_label)
-        mode_combo_layout.addWidget(self.mode_combo)
-        main_layout.addLayout(mode_combo_layout)
-
         # slider (preset points are drawn directly on the slider groove)
         slider_widget = QWidget(main_widget)
         main_layout.addSpacerItem(QSpacerItem(1, 8, QSizePolicy.MinimumExpanding, QSizePolicy.MinimumExpanding))
@@ -353,7 +330,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         slider_layout.addWidget(self.slider)
         slider_layout.addWidget(self.frame_b_spin)
 
-        # slider value label and version label
+        # slider value label, shown while dragging
         slider_label_layout = QHBoxLayout(main_widget)
         slider_label_layout.setContentsMargins(0, 0, 0, 0)
         slider_label_layout.setSpacing(0)
@@ -361,13 +338,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.slider_label = QLabel('')
         self.slider_label.setAlignment(Qt.AlignHCenter | Qt.AlignBottom)
 
-        version_label = QLabel(g.plugin_version)
-        version_label.setAlignment(Qt.AlignRight | Qt.AlignBottom)
-        version_label.setStyleSheet('color: rgba(255, 255, 255, 54); font-size: %spx;' % (apply_dpi_scaling(10)))
-
-        slider_label_layout.addWidget(QWidget())  # empty widget to balance layout
         slider_label_layout.addWidget(self.slider_label)
-        slider_label_layout.addWidget(version_label)
 
         # combine layouts
         toolbar_layout.addLayout(mode_layout)
@@ -381,6 +352,24 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.customContextMenuRequested.connect(self.show_popup)
         self.popupMenu = QMenu()
 
+        # all blending modes in two columns at the top of the menu
+        mode_menu_action = QWidgetAction(self.popupMenu)
+        mode_menu_action.setDefaultWidget(self.create_mode_menu_widget())
+        self.popupMenu.addAction(mode_menu_action)
+        self.popupMenu.addSeparator()
+
+        # same toggles as the overshoot and live preview toolbar buttons, synced when the menu opens
+        self.overshoot_action = self.popupMenu.addAction(QIcon(g.plugin_path + '/icons/overshoot.svg'), "Overshoot")
+        self.overshoot_action.setCheckable(True)
+        self.overshoot_action.triggered.connect(self.popup_overshoot_clicked)
+
+        self.live_preview_action = self.popupMenu.addAction(QIcon(g.plugin_path + '/icons/live-preview.svg'),
+                                                            "Live Preview")
+        self.live_preview_action.setCheckable(True)
+        self.live_preview_action.triggered.connect(self.popup_live_preview_clicked)
+
+        self.popupMenu.addSeparator()
+
         self.toolbar_action = self.PBSaveFileCB = self.popupMenu.addAction("Toolbar")
         self.toolbar_action.setCheckable(True)
         self.toolbar_action.triggered.connect(self.popup_toolbar_clicked)
@@ -393,13 +382,147 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.tick_draw_special_action.setCheckable(True)
         self.tick_draw_special_action.triggered.connect(self.popup_tick_draw_special_clicked)
 
+        self.popupMenu.addSeparator()
+
+        # deferred, so the window is not deleted while its menu is still running
+        self.close_action = self.popupMenu.addAction("Close")
+        self.close_action.triggered.connect(lambda checked=False: QTimer.singleShot(0, close))
+
         self.load_preferences()
         self.set_mode(self.interpolation_mode)
         self.update_slider_range()
         self.update_preset_buttons()
 
+    def create_mode_menu_widget(self):
+        """
+        Creates the grid of mode buttons shown in the right click menu, filled column by column
+        """
+        widget = QWidget()
+        widget.setStyleSheet(
+            'QPushButton { text-align: left; padding: %spx %spx; border: none; border-radius: %spx;'
+            ' background-color: transparent; }'
+            'QPushButton:checked { background-color: rgb(93, 93, 93); }'
+            'QPushButton:hover { background-color: rgb(82, 133, 166); }' % (
+                apply_dpi_scaling(2),
+                apply_dpi_scaling(6),
+                apply_dpi_scaling(2)))
+
+        layout = QGridLayout(widget)
+        margin = apply_dpi_scaling(4)
+        layout.setContentsMargins(margin, margin, margin, margin)
+        layout.setHorizontalSpacing(apply_dpi_scaling(6))
+        layout.setVerticalSpacing(apply_dpi_scaling(1))
+
+        self.mode_menu_group = QButtonGroup(widget)
+        self.mode_menu_group.setExclusive(True)
+
+        modes = options.BlendingMode.modes
+        rows = (len(modes) + 1) // 2
+
+        for i, mode in enumerate(modes):
+            button = QPushButton(mode.name)
+            button.setIcon(QIcon(g.plugin_path + '/' + MODE_ICONS[mode.idx]))
+            button.setIconSize(QSize(apply_dpi_scaling(18), apply_dpi_scaling(18)))
+            button.setCheckable(True)
+            button.setToolTip(mode.tooltip)
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            button.clicked.connect(lambda checked=False, m=mode: self.mode_menu_clicked(m))
+
+            self.mode_menu_group.addButton(button, mode.idx)
+            layout.addWidget(button, i % rows, i // rows)
+
+        return widget
+
+    def mode_menu_clicked(self, mode):
+        self.popupMenu.close()
+        if mode is not self.interpolation_mode:
+            self.set_mode(mode)
+
+    def is_floating(self):
+        control = 'tweenerUIWindowWorkspaceControl'
+        try:
+            return cmds.workspaceControl(control, exists=True) and cmds.workspaceControl(control, q=True, floating=True)
+        except Exception:
+            return False
+
+    def start_system_move(self):
+        """
+        Hands the window drag to the OS, returns False if that is not possible
+        """
+        window = self.window()
+
+        if os.name == 'nt':
+            # same as pressing the mouse on the title bar: Qt's startSystemMove does nothing in Maya's floating window
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                user32 = ctypes.windll.user32
+                user32.GetAncestor.restype = wintypes.HWND
+                user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+                user32.SendMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
+
+                hwnd = user32.GetAncestor(wintypes.HWND(int(window.winId())), 2)  # GA_ROOT
+                if hwnd:
+                    user32.ReleaseCapture()
+                    user32.SendMessageW(hwnd, 0x00A1, 2, 0)  # WM_NCLBUTTONDOWN, HTCAPTION, returns when released
+                    return True
+            except Exception as e:
+                sys.stdout.write('# %s\n' % e)
+
+            return False
+
+        handle = window.windowHandle()
+        return handle is not None and hasattr(handle, 'startSystemMove') and handle.startSystemMove()
+
+    def mousePressEvent(self, event):
+        # clicks on empty space (not consumed by buttons or the slider) start dragging the floating window
+        if event.button() == Qt.LeftButton and self.is_floating():
+            event.accept()
+
+            # let the OS move the window like it does from the title bar, it is much smoother than moving it from Qt
+            if self.start_system_move():
+                return
+
+            # fallback: move the window manually in mouseMoveEvent
+            self.window_drag_offset = QCursor.pos() - self.window().frameGeometry().topLeft()
+            return
+
+        super(TweenerUI, self).mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.window_drag_offset is not None and event.buttons() & Qt.LeftButton:
+            self.window().move(QCursor.pos() - self.window_drag_offset)
+            event.accept()
+            return
+
+        super(TweenerUI, self).mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.window_drag_offset is not None and event.button() == Qt.LeftButton:
+            self.window_drag_offset = None
+            event.accept()
+            return
+
+        super(TweenerUI, self).mouseReleaseEvent(event)
+
     def show_popup(self, position):
+        button = self.mode_menu_group.button(self.interpolation_mode.idx)
+        if button is not None:
+            button.setChecked(True)
+
+        self.overshoot_action.setChecked(self.overshoot_btn.isChecked())
+        self.live_preview_action.setChecked(self.live_preview_btn.isChecked())
+
         self.popupMenu.exec_(self.mapToGlobal(position))
+
+    def popup_overshoot_clicked(self, checked):
+        self.overshoot_btn.setChecked(checked)
+        self.overshoot_button_clicked()
+
+    def popup_live_preview_clicked(self, checked):
+        self.live_preview_btn.setChecked(checked)
+        self.live_preview_clicked()
 
     def popup_toolbar_clicked(self, checked):
         self.toolbar_widget.setVisible(checked)
@@ -510,7 +633,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             animdata.capture_undo_values()
 
     def load_preferences(self):
-        # interpolation mode, the mode button and combo box are updated by set_mode() after loading preferences
+        # interpolation mode, the mode buttons are updated by set_mode() after loading preferences
         try:
             self.interpolation_mode = options.load_interpolation_mode()
         except Exception as e:
@@ -555,12 +678,11 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
 
     def set_mode(self, mode):
         """
-        Sets the interpolation mode, saves it and updates mode buttons, combo box, slider and preset buttons
+        Sets the interpolation mode, saves it and updates mode buttons, slider and preset buttons
         """
         options.save_interpolation_mode(mode.idx)
         self.interpolation_mode = mode
         self.sync_mode_buttons()
-        self.sync_mode_combo()
 
         is_frame_mode = mode in options.BlendingMode.frame_modes
         self.frame_a_spin.setVisible(is_frame_mode)
@@ -582,25 +704,6 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             for b in self.mode_button_group.buttons():
                 b.setChecked(False)
             self.mode_button_group.setExclusive(True)
-
-    def sync_mode_combo(self):
-        """
-        Selects the combo box item matching the current mode without re-triggering mode_combo_changed
-        """
-        combo_index = self.mode_combo.findData(self.interpolation_mode.idx)
-        if combo_index != -1 and combo_index != self.mode_combo.currentIndex():
-            self.mode_combo.blockSignals(True)
-            self.mode_combo.setCurrentIndex(combo_index)
-            self.mode_combo.blockSignals(False)
-
-    def mode_combo_changed(self, combo_index):
-        mode_idx = self.mode_combo.itemData(combo_index)
-        if mode_idx is None:
-            return
-
-        mode = options.BlendingMode.get_mode_from_id(int(mode_idx))
-        if mode is not self.interpolation_mode:
-            self.set_mode(mode)
 
     def overshoot_button_clicked(self):
         # save setting
