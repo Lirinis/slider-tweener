@@ -151,6 +151,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.busy = False
         self.live_preview = True
         self.window_drag_offset = None  # set while the floating window is dragged by its empty space
+        self.watched_control = None  # workspace control watched for being floated or docked
 
         # define window dimensions
         self.setMinimumWidth(apply_dpi_scaling(418))
@@ -388,6 +389,10 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.close_action = self.popupMenu.addAction("Close")
         self.close_action.triggered.connect(lambda checked=False: QTimer.singleShot(0, close))
 
+        # resize grip in the bottom right corner, only shown while floating (the title bar is removed then)
+        self.resize_grip = ResizeGrip(self)
+        self.resize_grip.hide()
+
         self.load_preferences()
         self.set_mode(self.interpolation_mode)
         self.update_slider_range()
@@ -438,6 +443,53 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         if mode is not self.interpolation_mode:
             self.set_mode(mode)
 
+    def showEvent(self, event):
+        super(TweenerUI, self).showEvent(event)
+
+        # watch the workspace control, it is moved to a new window when it is floated or docked
+        control = self.parentWidget()
+        if control is not None and control is not self.watched_control:
+            control.installEventFilter(self)
+            self.watched_control = control
+
+        QTimer.singleShot(0, self.update_floating_window)
+
+    def eventFilter(self, obj, event):
+        if obj is self.watched_control and event.type() == QEvent.ParentChange:
+            QTimer.singleShot(0, self.update_floating_window)
+
+        return super(TweenerUI, self).eventFilter(obj, event)
+
+    def resizeEvent(self, event):
+        super(TweenerUI, self).resizeEvent(event)
+        self.resize_grip.move(self.width() - self.resize_grip.width(), self.height() - self.resize_grip.height())
+        self.resize_grip.raise_()
+
+    def update_floating_window(self):
+        """
+        When floating: removes the title bar (the window is moved by its empty space and closed from the menu)
+        and shows the resize grip in the bottom right corner
+        """
+        try:
+            if not self.isVisible():
+                return
+
+            floating = self.is_floating()
+            self.resize_grip.setVisible(floating)
+            if not floating:
+                return
+
+            window = self.window()
+            if window is self or window.windowFlags() & Qt.FramelessWindowHint:
+                return
+
+            geometry = window.geometry()
+            window.setWindowFlags(window.windowFlags() | Qt.FramelessWindowHint)  # hides the window
+            window.setGeometry(geometry)
+            window.show()
+        except RuntimeError:
+            pass  # the window was deleted before the deferred call
+
     def is_floating(self):
         control = 'tweenerUIWindowWorkspaceControl'
         try:
@@ -445,43 +497,13 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         except Exception:
             return False
 
-    def start_system_move(self):
-        """
-        Hands the window drag to the OS, returns False if that is not possible
-        """
-        window = self.window()
-
-        if os.name == 'nt':
-            # same as pressing the mouse on the title bar: Qt's startSystemMove does nothing in Maya's floating window
-            try:
-                import ctypes
-                from ctypes import wintypes
-
-                user32 = ctypes.windll.user32
-                user32.GetAncestor.restype = wintypes.HWND
-                user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
-                user32.SendMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
-
-                hwnd = user32.GetAncestor(wintypes.HWND(int(window.winId())), 2)  # GA_ROOT
-                if hwnd:
-                    user32.ReleaseCapture()
-                    user32.SendMessageW(hwnd, 0x00A1, 2, 0)  # WM_NCLBUTTONDOWN, HTCAPTION, returns when released
-                    return True
-            except Exception as e:
-                sys.stdout.write('# %s\n' % e)
-
-            return False
-
-        handle = window.windowHandle()
-        return handle is not None and hasattr(handle, 'startSystemMove') and handle.startSystemMove()
-
     def mousePressEvent(self, event):
         # clicks on empty space (not consumed by buttons or the slider) start dragging the floating window
         if event.button() == Qt.LeftButton and self.is_floating():
             event.accept()
 
             # let the OS move the window like it does from the title bar, it is much smoother than moving it from Qt
-            if self.start_system_move():
+            if start_native_window_drag(self.window()):
                 return
 
             # fallback: move the window manually in mouseMoveEvent
@@ -873,6 +895,91 @@ class ModeButton(QPushButton):
 
     def mode(self):
         return self.interpolation_mode
+
+
+def start_native_window_drag(window):
+    """
+    Hands moving a top level window to the OS, so it is as smooth as dragging the title bar.
+    Returns False if that is not possible.
+    """
+    if os.name == 'nt':
+        # same as pressing the mouse on the title bar: Qt's startSystemMove does nothing in Maya's floating window
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            user32.GetAncestor.restype = wintypes.HWND
+            user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+            user32.SendMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
+
+            hwnd = user32.GetAncestor(wintypes.HWND(int(window.winId())), 2)  # GA_ROOT
+            if hwnd:
+                user32.ReleaseCapture()
+                user32.SendMessageW(hwnd, 0x00A1, 2, 0)  # WM_NCLBUTTONDOWN, HTCAPTION, returns when released
+                return True
+        except Exception as e:
+            sys.stdout.write('# %s\n' % e)
+
+        return False
+
+    handle = window.windowHandle()
+    return handle is not None and hasattr(handle, 'startSystemMove') and handle.startSystemMove()
+
+
+class ResizeGrip(QWidget):
+    """
+    Small corner grip for resizing the frameless floating window. It resizes the window from Qt: the OS can not
+    resize it, as a window without title bar has no sizing frame.
+    """
+
+    def __init__(self, parent):
+        super(ResizeGrip, self).__init__(parent)
+
+        size = apply_dpi_scaling(12)
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.SizeFDiagCursor)
+        self.setToolTip('Resize')
+
+        self.drag_start = None  # (cursor position, window size) while resizing
+        self.dot_color = QColor(255, 255, 255, 70)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self.dot_color)
+
+        # three diagonal rows of dots towards the corner
+        step = self.width() / 4.0
+        radius = apply_dpi_scaling(1, asfloat=True)
+        for row in range(3):
+            for col in range(row + 1):
+                x = self.width() - step * (col + 0.5)
+                y = self.height() - step * (row - col + 0.5)
+                painter.drawEllipse(QPointF(x, y), radius, radius)
+
+        painter.end()
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            return super(ResizeGrip, self).mousePressEvent(event)
+
+        event.accept()
+        self.drag_start = (QCursor.pos(), self.window().size())
+
+    def mouseMoveEvent(self, event):
+        if self.drag_start is None:
+            return super(ResizeGrip, self).mouseMoveEvent(event)
+
+        start_pos, start_size = self.drag_start
+        delta = QCursor.pos() - start_pos
+        self.window().resize(start_size.width() + delta.x(), start_size.height() + delta.y())
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self.drag_start = None
+        super(ResizeGrip, self).mouseReleaseEvent(event)
 
 
 class PresetSlider(QSlider):
