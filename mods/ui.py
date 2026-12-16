@@ -276,7 +276,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         misc_button_layout.addWidget(self.live_preview_btn)
 
         # slider (preset points are drawn directly on the slider groove)
-        slider_widget = QWidget(main_widget)
+        slider_widget = self.slider_widget = QWidget(main_widget)
         main_layout.addSpacerItem(QSpacerItem(1, 8, QSizePolicy.MinimumExpanding, QSizePolicy.MinimumExpanding))
         main_layout.addWidget(slider_widget)
         slider_widget.setSizePolicy(QSizePolicy.MinimumExpanding, QSizePolicy.Minimum)
@@ -331,22 +331,18 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         slider_layout.addWidget(self.slider)
         slider_layout.addWidget(self.frame_b_spin)
 
-        # slider value label, shown while dragging
-        slider_label_layout = QHBoxLayout(main_widget)
-        slider_label_layout.setContentsMargins(0, 0, 0, 0)
-        slider_label_layout.setSpacing(0)
-
-        self.slider_label = QLabel('')
-        self.slider_label.setAlignment(Qt.AlignHCenter | Qt.AlignBottom)
-
-        slider_label_layout.addWidget(self.slider_label)
+        # panel with the name of the current mode, also shows the slider value while dragging
+        self.mode_label = QLabel('')
+        self.mode_label.setAlignment(Qt.AlignCenter)
+        self.mode_label.setFixedHeight(apply_dpi_scaling(18))
+        self.mode_label.setStyleSheet('QLabel { background-color: rgb(58, 58, 58); border-radius: %spx;'
+                                      ' padding: 0 %spx; }' % (apply_dpi_scaling(2), apply_dpi_scaling(8)))
+        main_layout.addWidget(self.mode_label, 0, Qt.AlignHCenter)  # aligned, so it is only as wide as its text
 
         # combine layouts
         toolbar_layout.addLayout(mode_layout)
         toolbar_layout.addStretch()
         toolbar_layout.addLayout(misc_button_layout)
-
-        main_layout.addLayout(slider_label_layout)
 
         # right click menu
         self.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -389,9 +385,11 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.close_action = self.popupMenu.addAction("Close")
         self.close_action.triggered.connect(lambda checked=False: QTimer.singleShot(0, close))
 
-        # resize grip in the bottom right corner, only shown while floating (the title bar is removed then)
-        self.resize_grip = ResizeGrip(self)
-        self.resize_grip.hide()
+        # zones left and right of the slider for changing the window width, only shown while floating
+        self.resize_handles = [ResizeHandle(self, left=True), ResizeHandle(self, left=False)]
+        for handle in self.resize_handles:
+            handle.hide()
+        self.slider_widget.installEventFilter(self)  # the handles follow the slider row
 
         self.load_preferences()
         self.set_mode(self.interpolation_mode)
@@ -457,36 +455,84 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
     def eventFilter(self, obj, event):
         if obj is self.watched_control and event.type() == QEvent.ParentChange:
             QTimer.singleShot(0, self.update_floating_window)
+        elif obj is self.slider_widget and event.type() in (QEvent.Move, QEvent.Resize):
+            self.place_resize_handles()
 
         return super(TweenerUI, self).eventFilter(obj, event)
 
     def resizeEvent(self, event):
         super(TweenerUI, self).resizeEvent(event)
-        self.resize_grip.move(self.width() - self.resize_grip.width(), self.height() - self.resize_grip.height())
-        self.resize_grip.raise_()
+        self.place_resize_handles()
+
+    def place_resize_handles(self):
+        """
+        Places the resize handles at the window edges, next to the slider
+        """
+        row = self.slider_widget.geometry()
+        for handle in self.resize_handles:
+            x = 0 if handle.left else self.width() - handle.width()
+            handle.setGeometry(x, row.y(), handle.width(), row.height())
+            handle.raise_()
+
+    def fit_window_height(self, retries=3):
+        """
+        Sets the height of the floating window to the height of its content. Maya updates the minimum height of the
+        window with a delay, so it is tried again if the window did not get small enough.
+        """
+        try:
+            if not self.isVisible() or not self.is_floating():
+                return
+
+            window = self.window()
+
+            # update the minimum sizes up to the window now, otherwise the old ones keep it from getting smaller
+            widget = self
+            while widget is not None:
+                if widget.layout() is not None:
+                    widget.layout().activate()
+                if widget is window:
+                    break
+                widget = widget.parentWidget()
+
+            height = window.height() - self.height() + self.sizeHint().height()
+            if height != window.height():
+                window.resize(window.width(), height)
+                if window.height() != height and retries > 0:
+                    QTimer.singleShot(50, lambda: self.fit_window_height(retries - 1))
+        except RuntimeError:
+            pass  # the window was deleted before the deferred call
 
     def update_floating_window(self):
         """
-        When floating: removes the title bar (the window is moved by its empty space and closed from the menu)
-        and shows the resize grip in the bottom right corner
+        When floating: removes the title bar (the window is moved by its empty space and closed from the menu),
+        shows the resize handles next to the slider and fits the window height to the content
         """
         try:
             if not self.isVisible():
                 return
 
             floating = self.is_floating()
-            self.resize_grip.setVisible(floating)
+            for handle in self.resize_handles:
+                handle.setVisible(floating)
+
+            # keep the slider row clear of the handles, they already cover the margin of the main layout
+            inset = 0
+            if floating:
+                inset = max(0, self.resize_handles[0].width() - self.layout().contentsMargins().left())
+            self.slider_widget.layout().setContentsMargins(inset, 0, inset, 0)
+
             if not floating:
                 return
 
             window = self.window()
-            if window is self or window.windowFlags() & Qt.FramelessWindowHint:
-                return
+            if window is not self and not window.windowFlags() & Qt.FramelessWindowHint:
+                geometry = window.geometry()
+                window.setWindowFlags(window.windowFlags() | Qt.FramelessWindowHint)  # hides the window
+                window.setGeometry(geometry)
+                window.show()
 
-            geometry = window.geometry()
-            window.setWindowFlags(window.windowFlags() | Qt.FramelessWindowHint)  # hides the window
-            window.setGeometry(geometry)
-            window.show()
+            # deferred, maya may still restore the saved window size
+            QTimer.singleShot(0, self.fit_window_height)
         except RuntimeError:
             pass  # the window was deleted before the deferred call
 
@@ -549,6 +595,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
     def popup_toolbar_clicked(self, checked):
         self.toolbar_widget.setVisible(checked)
         options.save_toolbar(checked)
+        QTimer.singleShot(0, self.fit_window_height)
 
     def popup_presets_clicked(self, checked):
         self.slider.set_presets_visible(checked)
@@ -587,7 +634,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.busy = True
         slider_value = self.slider.value()
 
-        self.slider_label.setText('%.1f' % (slider_value / 100.0))
+        self.mode_label.setText('%s  %.1f' % (self.interpolation_mode.name, slider_value / 100.0))
 
         if self.live_preview:
             blend = slider_value / 10000.0
@@ -617,7 +664,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         mode = options.load_interpolation_mode()
         default_value = 5000 if mode in options.BlendingMode.between_modes else 0
         self.slider.setValue(default_value)
-        self.slider_label.setText('')
+        self.mode_label.setText(self.interpolation_mode.name)
 
         om.MEventMessage.removeCallback(self.idle_callback)
 
@@ -705,10 +752,13 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         options.save_interpolation_mode(mode.idx)
         self.interpolation_mode = mode
         self.sync_mode_buttons()
+        self.mode_label.setText(mode.name)
+        self.mode_label.setToolTip(mode.tooltip)
 
         is_frame_mode = mode in options.BlendingMode.frame_modes
         self.frame_a_spin.setVisible(is_frame_mode)
         self.frame_b_spin.setVisible(is_frame_mode)
+        QTimer.singleShot(0, self.fit_window_height)  # the frame fields can be higher than the slider
 
         self.update_slider_range()
         self.update_preset_buttons()
@@ -927,59 +977,82 @@ def start_native_window_drag(window):
     return handle is not None and hasattr(handle, 'startSystemMove') and handle.startSystemMove()
 
 
-class ResizeGrip(QWidget):
+class ResizeHandle(QWidget):
     """
-    Small corner grip for resizing the frameless floating window. It resizes the window from Qt: the OS can not
-    resize it, as a window without title bar has no sizing frame.
+    Zone at the left or right edge of the frameless floating window for changing its width. It resizes the window from
+    Qt: the OS can not resize it, as a window without title bar has no sizing frame.
     """
 
-    def __init__(self, parent):
-        super(ResizeGrip, self).__init__(parent)
+    def __init__(self, parent, left):
+        super(ResizeHandle, self).__init__(parent)
 
-        size = apply_dpi_scaling(12)
-        self.setFixedSize(size, size)
-        self.setCursor(Qt.SizeFDiagCursor)
+        self.left = left
+        self.setFixedWidth(apply_dpi_scaling(12))
+        self.setCursor(Qt.SizeHorCursor)
         self.setToolTip('Resize')
 
-        self.drag_start = None  # (cursor position, window size) while resizing
+        self.drag_start = None  # (cursor x, window geometry) while resizing
+        self.hovered = False
         self.dot_color = QColor(255, 255, 255, 70)
+        self.dot_hover_color = QColor(255, 255, 255, 160)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(self.dot_color)
+        painter.setBrush(self.dot_hover_color if self.hovered or self.drag_start else self.dot_color)
 
-        # three diagonal rows of dots towards the corner
-        step = self.width() / 4.0
+        # a column of dots
         radius = apply_dpi_scaling(1, asfloat=True)
-        for row in range(3):
-            for col in range(row + 1):
-                x = self.width() - step * (col + 0.5)
-                y = self.height() - step * (row - col + 0.5)
-                painter.drawEllipse(QPointF(x, y), radius, radius)
+        step = apply_dpi_scaling(4, asfloat=True)
+        for row in (-1, 0, 1):
+            painter.drawEllipse(QPointF(self.width() / 2.0, self.height() / 2.0 + row * step), radius, radius)
 
         painter.end()
 
+    def enterEvent(self, event):
+        self.hovered = True
+        self.update()
+        super(ResizeHandle, self).enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hovered = False
+        self.update()
+        super(ResizeHandle, self).leaveEvent(event)
+
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
-            return super(ResizeGrip, self).mousePressEvent(event)
+            return super(ResizeHandle, self).mousePressEvent(event)
 
         event.accept()
-        self.drag_start = (QCursor.pos(), self.window().size())
+        self.drag_start = (QCursor.pos().x(), self.window().geometry())
 
     def mouseMoveEvent(self, event):
         if self.drag_start is None:
-            return super(ResizeGrip, self).mouseMoveEvent(event)
+            return super(ResizeHandle, self).mouseMoveEvent(event)
 
-        start_pos, start_size = self.drag_start
-        delta = QCursor.pos() - start_pos
-        self.window().resize(start_size.width() + delta.x(), start_size.height() + delta.y())
+        start_x, start = self.drag_start
+        self.resize_window(start, QCursor.pos().x() - start_x)
         event.accept()
+
+    def resize_window(self, start, delta):
+        """
+        Moves the window edge of this handle by delta pixels from the start geometry, the other edge stays in place
+        """
+        window = self.window()
+        content = self.parentWidget()
+        border = window.width() - content.width()
+        min_width = max(window.minimumWidth(),
+                        border + max(content.minimumWidth(), content.minimumSizeHint().width()))
+
+        width = max(min_width, start.width() + (-delta if self.left else delta))
+        x = start.x() + start.width() - width if self.left else start.x()
+        window.setGeometry(x, start.y(), width, start.height())
 
     def mouseReleaseEvent(self, event):
         self.drag_start = None
-        super(ResizeGrip, self).mouseReleaseEvent(event)
+        self.update()
+        super(ResizeHandle, self).mouseReleaseEvent(event)
 
 
 class PresetSlider(QSlider):
