@@ -39,6 +39,10 @@ else:
 
 tweener_window = None
 
+# almost invisible fill for transparent widgets: windows passes clicks on fully transparent pixels to what is behind
+CLICKABLE_COLOR = QColor(0, 0, 0, 1)
+PANEL_COLOR = QColor(58, 58, 58)
+
 # icon for each blending mode, keyed by BlendingMode.Mode.idx
 MODE_ICONS = {
     options.BlendingMode.between.idx: 'icons/between.svg',
@@ -150,7 +154,8 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.dragging = False
         self.busy = False
         self.live_preview = True
-        self.window_drag_offset = None  # set while the floating window is dragged by its empty space
+        self.window_drag_offset = None  # set while the floating window is dragged by the mode name panel
+        self.frameless_tabs = None  # maya's tab widget around the floating window, while its frame is turned off
         self.watched_control = None  # workspace control watched for being floated or docked
 
         # define window dimensions
@@ -335,8 +340,8 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         self.mode_label = QLabel('')
         self.mode_label.setAlignment(Qt.AlignCenter)
         self.mode_label.setFixedHeight(apply_dpi_scaling(18))
-        self.mode_label.setStyleSheet('QLabel { background-color: rgb(58, 58, 58); border-radius: %spx;'
-                                      ' padding: 0 %spx; }' % (apply_dpi_scaling(2), apply_dpi_scaling(8)))
+        self.mode_label.setStyleSheet('QLabel { background-color: %s; border-radius: %spx; padding: 0 %spx; }'
+                                      % (PANEL_COLOR.name(), apply_dpi_scaling(2), apply_dpi_scaling(8)))
         main_layout.addWidget(self.mode_label, 0, Qt.AlignHCenter)  # aligned, so it is only as wide as its text
 
         # combine layouts
@@ -502,10 +507,30 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
         except RuntimeError:
             pass  # the window was deleted before the deferred call
 
+    def set_tab_frame_hidden(self, hidden):
+        """
+        Turns off the frame of the maya tab widget the window is in, as it fills the background. Restores it when docked.
+        """
+        tabs = None
+        if hidden:
+            tabs = self.parentWidget()
+            while tabs is not None and not isinstance(tabs, QTabWidget):
+                tabs = None if tabs.isWindow() else tabs.parentWidget()
+
+        if self.frameless_tabs is not None and self.frameless_tabs is not tabs:
+            try:
+                self.frameless_tabs.setDocumentMode(False)
+            except RuntimeError:
+                pass  # deleted together with the floating window
+
+        self.frameless_tabs = tabs
+        if tabs is not None:
+            tabs.setDocumentMode(True)
+
     def update_floating_window(self):
         """
-        When floating: removes the title bar (the window is moved by its empty space and closed from the menu),
-        shows the resize handles next to the slider and fits the window height to the content
+        When floating: removes the title bar and the background (the window is moved by the mode name panel and closed
+        from the menu), shows the resize handles next to the slider and fits the window height to the content
         """
         try:
             if not self.isVisible():
@@ -514,6 +539,13 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             floating = self.is_floating()
             for handle in self.resize_handles:
                 handle.setVisible(floating)
+
+            self.set_tab_frame_hidden(floating)
+
+            if floating:
+                self.mode_label.setCursor(Qt.SizeAllCursor)
+            else:
+                self.mode_label.unsetCursor()
 
             # keep the slider row clear of the handles, they already cover the margin of the main layout
             inset = 0
@@ -527,6 +559,7 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             window = self.window()
             if window is not self and not window.windowFlags() & Qt.FramelessWindowHint:
                 geometry = window.geometry()
+                window.setAttribute(Qt.WA_TranslucentBackground)
                 window.setWindowFlags(window.windowFlags() | Qt.FramelessWindowHint)  # hides the window
                 window.setGeometry(geometry)
                 window.show()
@@ -544,8 +577,9 @@ class TweenerUI(MayaQWidgetDockableMixin, QDialog):
             return False
 
     def mousePressEvent(self, event):
-        # clicks on empty space (not consumed by buttons or the slider) start dragging the floating window
-        if event.button() == Qt.LeftButton and self.is_floating():
+        # the floating window is dragged by the panel with the mode name, which passes its mouse events on
+        if (event.button() == Qt.LeftButton and self.mode_label.geometry().contains(event.pos())
+                and self.is_floating()):
             event.accept()
 
             # let the OS move the window like it does from the title bar, it is much smoother than moving it from Qt
@@ -999,7 +1033,15 @@ class ResizeHandle(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.fillRect(self.rect(), CLICKABLE_COLOR)
         painter.setPen(Qt.NoPen)
+
+        # panel behind the dots, keeps them visible on any background
+        width = apply_dpi_scaling(8, asfloat=True)
+        corner = apply_dpi_scaling(2, asfloat=True)
+        painter.setBrush(PANEL_COLOR)
+        painter.drawRoundedRect(QRectF((self.width() - width) / 2.0, 0, width, self.height()), corner, corner)
+
         painter.setBrush(self.dot_hover_color if self.hovered or self.drag_start else self.dot_color)
 
         # a column of dots
@@ -1135,6 +1177,7 @@ class PresetSlider(QSlider):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.fillRect(self.rect(), CLICKABLE_COLOR)
 
         # groove
         groove = QRectF(self.groove_margin, (self.height() - self.groove_height) / 2.0,
