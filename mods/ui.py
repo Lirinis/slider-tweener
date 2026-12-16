@@ -72,6 +72,7 @@ MODE_ICONS = {
     options.BlendingMode.blend_to_infinity.idx: 'icons/blend-infinity.svg',
     options.BlendingMode.blend_to_infinity_world_space.idx: 'icons/blend-infinity-world-space.svg',
     options.BlendingMode.blend_to_undo.idx: 'icons/blend-undo.svg',
+    options.BlendingMode.connect_neighbors.idx: 'icons/connect-neighbors.svg',
 }
 
 

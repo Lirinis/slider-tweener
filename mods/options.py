@@ -48,12 +48,14 @@ class BlendingMode:
     blend_to_infinity = Mode('Blend to Infinity', 24, 'Mode: Blend to Infinity')
     blend_to_infinity_world_space = Mode('Blend to Infinity World Space', 25, 'Mode: Blend to Infinity World Space')
     blend_to_undo = Mode('Blend to Undo', 26, 'Mode: Blend to Undo (the last animation change)')
+    connect_neighbors = Mode('Connect to Neighbors', 27,
+                             'Mode: Connect to Neighbors (moves the keys as a whole to the left or right key)')
 
     # convenience list, also the order of the mode combo box
     modes = [between, tweener_world_space, towards, towards_world_space, average, curve, default,
              blend_to_buffer, blend_to_ease, blend_to_frame, blend_to_frame_world_space,
              blend_to_infinity, blend_to_infinity_world_space, blend_to_undo,
-             ease_in_out, gap_stitcher, noise_wave, pull_push, simplify_bake, smooth_rough,
+             connect_neighbors, ease_in_out, gap_stitcher, noise_wave, pull_push, simplify_bake, smooth_rough,
              time_offsetter, time_offsetter_stagger,
              scale_average, scale_default, scale_frame, scale_neighbor_left, scale_neighbor_right]
 

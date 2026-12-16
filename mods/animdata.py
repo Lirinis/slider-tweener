@@ -105,6 +105,18 @@ def prepare(mode):
             key_group.curve_data['stagger'] = stagger_factors[plug_idx]
 
         selected_keys = cmds.keyframe(str(curve_fn.absoluteName()), q=True, selected=True, indexValue=True)
+
+        if mode == options.BlendingMode.connect_neighbors:
+            indices = selected_keys
+            if time_range[0] - time_range[1] != 0:
+                indices = cmds.keyframe(str(curve_fn.absoluteName()), q=True, time=time_range, indexValue=True)
+                if indices is None:
+                    continue
+
+            add_connect_keys(curve_fn, indices, mtime_range[0].asUnits(unit), key_group)
+            curve_key_values[curve_fn] = key_group
+            continue
+
         if time_range[0] - time_range[1] != 0:
             # time range selected on time slider
             indices = cmds.keyframe(str(curve_fn.absoluteName()), q=True, time=time_range, indexValue=True)
@@ -138,22 +150,7 @@ def prepare(mode):
         
         elif selected_keys is not None:
             # keys selected in graph editor or dope sheet
-            index_group = []
-            groups = []
-            
-            # find groups of consecutive key indices
-            index_group.append(selected_keys[0])
-            for i in range(1, len(selected_keys)):
-                if selected_keys[i] - selected_keys[i - 1] < 2:
-                    index_group.append(selected_keys[i])
-                else:
-                    groups.append(index_group)
-                    index_group = [selected_keys[i]]
-            
-            # append last iteration
-            groups.append(index_group)
-            
-            for group_id, grp in enumerate(groups):
+            for group_id, grp in enumerate(get_index_groups(selected_keys)):
                 prev_index = max(0, grp[0] - 1)
                 next_index = min(grp[-1] + 1, curve_fn.numKeys - 1)
 
@@ -430,6 +427,68 @@ def add_to_key_group(curve_fn, index, prev_index, next_index, key_group, group_i
 
     # random value per key, so noise stays the same while dragging the slider
     key_group.noise.append(random.uniform(-1.0, 1.0))
+
+
+def get_index_groups(indices):
+    """
+    Split sorted key indices into groups of consecutive indices.
+
+    :rtype: list of list of int
+    """
+    groups = [[indices[0]]]
+    for index in indices[1:]:
+        if index - groups[-1][-1] < 2:
+            groups[-1].append(index)
+        else:
+            groups.append([index])
+
+    return groups
+
+
+def add_connect_keys(curve_fn, indices, current_time, key_group):
+    """
+    Adds the keys moved by connect to neighbors, and for each of them the offsets which connect its section to the key
+    on the left and to the key on the right.
+
+    Several keys are moved as they are, each group of consecutive keys on its own. A single key, or the current frame,
+    is the boundary of a section: all keys after it move along to the left key, all keys before it to the right key.
+
+    :param indices: Key indices to connect, or None to use the current frame
+    :param current_time: Current time in ui units
+    """
+    unit = om.MTime.uiUnit()
+    count = curve_fn.numKeys
+
+    if indices and len(indices) > 1:
+        left_sections = right_sections = get_index_groups(indices)
+    else:
+        if indices:
+            first = last = indices[0]
+        else:
+            # the key on the current frame, otherwise the first key after it (left) and the last key before it (right)
+            times = [curve_fn.input(i).asUnits(unit) for i in range(count)]
+            first = len([time for time in times if time < current_time - 1e-4])
+            last = len([time for time in times if time <= current_time + 1e-4]) - 1
+
+        left_sections = [list(range(first, count))]
+        right_sections = [list(range(last + 1))]
+
+    left_offsets = {}
+    for section in left_sections:
+        if section and section[0] > 0:
+            offset = curve_fn.value(section[0] - 1) - curve_fn.value(section[0])
+            left_offsets.update((idx, offset) for idx in section)
+
+    right_offsets = {}
+    for section in right_sections:
+        if section and section[-1] < count - 1:
+            offset = curve_fn.value(section[-1] + 1) - curve_fn.value(section[-1])
+            right_offsets.update((idx, offset) for idx in section)
+
+    offsets = key_group.curve_data['connect_offsets'] = []
+    for idx in sorted(set(left_offsets) | set(right_offsets)):
+        add_to_key_group(curve_fn, idx, max(0, idx - 1), min(count - 1, idx + 1), key_group)
+        offsets.append((left_offsets.get(idx, 0.0), right_offsets.get(idx, 0.0)))
 
 
 def add_simplify_bake_range(curve_fn, indices, key_group):

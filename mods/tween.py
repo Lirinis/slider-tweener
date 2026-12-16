@@ -64,6 +64,9 @@ def interpolate(blend, mode):
     elif mode in [options.BlendingMode.blend_to_buffer, options.BlendingMode.blend_to_undo]:
         interpolate_blend_to_target(blend)
 
+    elif mode == options.BlendingMode.connect_neighbors:
+        interpolate_connect_neighbors(blend)
+
     elif mode == options.BlendingMode.ease_in_out:
         interpolate_ease_in_out(blend)
 
@@ -612,6 +615,19 @@ def interpolate_blend_to_target(t):
 
             new_value = lerp_between(key_group.value[i], targets[i], t)
             curve_fn.setValue(key_group.key_index[i], new_value, change=animdata.anim_cache)
+
+
+def interpolate_connect_neighbors(t):
+    """
+    Offset sections of keys without changing their shape, so the first key meets the key on its left (negative) or the
+    last key meets the key on its right (positive).
+    """
+
+    for curve_fn, key_group in animdata.curve_key_values.items():
+        for i, (left_offset, right_offset) in enumerate(key_group.curve_data['connect_offsets']):
+            # keys which only move with the other side have no offset, this also restores them when crossing the center
+            offset = left_offset if t < 0 else right_offset
+            curve_fn.setValue(key_group.key_index[i], key_group.value[i] + offset * abs(t), change=animdata.anim_cache)
 
 
 def interpolate_world_space(t, mode):

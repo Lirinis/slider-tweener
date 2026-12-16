@@ -63,6 +63,7 @@ The following modes are only available from the mode drop-down. They work like t
 | <img src="icons/blend-infinity.svg" width="20" height="20"> | Blend to Infinity | Blends keys to the continued motion of the next (left) or previous (right) key, through the curve infinity at the ends. |
 | <img src="icons/blend-infinity-world-space.svg" width="20" height="20"> | Blend to Infinity World Space | Like Blend to Infinity, but continues the world space motion. |
 | <img src="icons/blend-undo.svg" width="20" height="20"> | Blend to Undo | Gradually undoes the last change of the animation (right) or exaggerates it (left). |
+| <img src="icons/connect-neighbors.svg" width="20" height="20"> | Connect to Neighbors | Offsets the keys as a whole, so the first key meets the key on its left (left) or the last key meets the key on its right (right). With a single key or just the current frame, all keys after it (left) or before it (right) move along. |
 | <img src="icons/ease-in-out.svg" width="20" height="20"> | Ease In \| Out | Recalculates the keys in a perfect ease in (left) or ease out (right) between the adjacent keys, ignoring the current values. |
 | <img src="icons/gap-stitcher.svg" width="20" height="20"> | Gap Stitcher | Smooths the biggest jump (the gap) into an ease in ease out transition, while maintaining the animation details. |
 | <img src="icons/noise-wave.svg" width="20" height="20"> | Noise \| Wave | Adds random noise (left) or an alternating wave (right) based on the value range of the keys. |
